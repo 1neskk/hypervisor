@@ -1,0 +1,31 @@
+#include "kernel.h"
+
+static __attribute__((noreturn)) void halt(void) { for(;;) __asm__ volatile("cli; hlt"); }
+
+void kmain(boot_info_t *boot_info) {
+    uint64_t rsp, cr3;
+    __asm__ volatile( "mov %%rsp, %0;"
+                      "mov %%cr3, %1;"
+                      : "=r"(rsp), "=r"(cr3));
+
+    puts("[kernel] Hello, kernel World!\n");
+
+    status_t status = kernel_init(boot_info, rsp, cr3);
+    if (RETURN_ERROR(status)) {
+        puts("[kernel] ERROR: Kernel initialization failed.\n");
+        halt();
+    }
+
+    // Fills the framebuffer with a color if available.
+    if (boot_info->framebuffer.base) {
+        volatile uint32_t *fb = (volatile uint32_t *)(boot_info->framebuffer.base + boot_info->hhdm_offset);
+        for (uint32_t y = 0; y < boot_info->framebuffer.height; y++) {
+            for (uint32_t x = 0; x < boot_info->framebuffer.width; x++) {
+                fb[y * (boot_info->framebuffer.pitch / (boot_info->framebuffer.bpp / 8)) + x] = 0xFFFFFFFF; // ARGB
+            }
+        }
+    }
+
+    puts(STATUS_IS_SUCCESS(status) ? "[kernel] SUCCESS: Kernel initialized successfully.\n" : "[kernel] FAIL: Kernel initialization failed.\n");
+    halt();
+}

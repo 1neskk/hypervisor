@@ -1,0 +1,5 @@
+qemu/
+*.o
+*.d
+*.elf
+build/
