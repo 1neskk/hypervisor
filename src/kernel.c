@@ -23,10 +23,10 @@ _Static_assert(sizeof(tss_desc_t)               == 16, "TSS descriptor size");
 _Static_assert(offsetof(tss64_t, ist)           == 0x24, "IST1 offset in TSS");
 _Static_assert(offsetof(tss64_t, iomap_base)    == 0x66, "I/O map base offset in TSS");
 
-status_t kernel_init(boot_info_t *boot_info, uint64_t rsp, uint64_t cr3) {
+kstatus_t kernel_init(boot_info_t *boot_info, uint64_t rsp, uint64_t cr3) {
     if (boot_info->magic != BOOT_INFO_MAGIC || boot_info->version != BOOT_INFO_VERSION
         || boot_info->size != sizeof(boot_info_t)) {
-        return STATUS_INVALID_ARGUMENT;
+        return KSTATUS_INVALID_ARGUMENT;
     }
 
     kv("[kernel] boot_info    ", (uint64_t)boot_info);
@@ -44,7 +44,7 @@ status_t kernel_init(boot_info_t *boot_info, uint64_t rsp, uint64_t cr3) {
 
     for (int32_t i = 0; i < 512; i++) {
         if (bss_probe[i]) {
-            return STATUS_ERROR(STATUS_FAILURE);
+            return KSTATUS_FAILURE;
         }
     }
 
@@ -55,7 +55,7 @@ status_t kernel_init(boot_info_t *boot_info, uint64_t rsp, uint64_t cr3) {
         if (mem_map[i].type == boot_mem_type_usable)
             usable += mem_map[i].size;
         if (i && mem_map[i].base < mem_map[i - 1].base + mem_map[i - 1].size) {
-            return STATUS_ERROR(STATUS_FAILURE);
+            return KSTATUS_FAILURE;
         }
     }
 
@@ -64,14 +64,14 @@ status_t kernel_init(boot_info_t *boot_info, uint64_t rsp, uint64_t cr3) {
 
     if (!(seen & (1 << boot_mem_type_kernel)) || !(seen & (1 << boot_mem_type_page_table))
         || !(seen & (1 << boot_mem_type_boot_data))) {
-        return STATUS_ERROR(STATUS_FAILURE);
+        return KSTATUS_FAILURE;
     }
 
     const char* sig = (const char*)(boot_info->rsdp + boot_info->hhdm_offset);
     const char* expected_sig = "RSD PTR ";
     for (int i = 0; i < 8; i++) {
         if (!boot_info->rsdp || sig[i] != expected_sig[i]) {
-            return STATUS_ERROR(STATUS_FAILURE);
+            return KSTATUS_FAILURE;
         }
     }
 
@@ -80,20 +80,23 @@ status_t kernel_init(boot_info_t *boot_info, uint64_t rsp, uint64_t cr3) {
     // UEFI handoff is in long mode, so we should be in long mode as well.
     if (!check_long_mode()) {
         puts("[kernel] ERROR: Long mode not enabled.\n");
-        return STATUS_ERROR(STATUS_FAILURE);
+        return KSTATUS_FAILURE;
     }
     else {
         puts("[kernel] Long mode enabled.\n");
     }
 
-    init_gdt();
+    kstatus_t status = init_gdt();
+    if (kstatus_failed(status)) {
+        return status;
+    }
 
-    return STATUS_SUCCESS;
+    return KSTATUS_SUCCESS;
 }
 
-status_t init_gdt(void) {
+kstatus_t init_gdt(void) {
     __asm__ volatile("cli");
-    status_t status;
+    kstatus_t status;
 
     tss.ist[0] = (uint64_t)(ist_df  + IST_STACK_SIZE);
     tss.ist[1] = (uint64_t)(ist_nmi + IST_STACK_SIZE);
@@ -101,7 +104,7 @@ status_t init_gdt(void) {
     tss.iomap_base = sizeof(tss64_t);
 
     status = write_tss(&gdt.tss, (uint64_t)&tss);
-    if (RETURN_ERROR(status)) {
+    if (kstatus_failed(status)) {
         puts("[kernel] ERROR: Failed to write TSS descriptor.\n");
         return status;
     }
@@ -114,12 +117,12 @@ status_t init_gdt(void) {
     reload_gdt(&gdt_ptr, 0x08, 0x10);   // lgdt + reload CS/SS/DS/ES
     load_tss(0x18);                     // ltr
 
-    return STATUS_SUCCESS;
+    return KSTATUS_SUCCESS;
 }
 
-status_t write_tss(tss_desc_t* tss_desc, uint64_t tss_addr) {
+kstatus_t write_tss(tss_desc_t* tss_desc, uint64_t tss_addr) {
     if (!tss_desc || !tss_addr) {
-        return STATUS_INVALID_ARGUMENT;
+        return KSTATUS_INVALID_ARGUMENT;
     }
 
     uint32_t limit = sizeof(tss64_t) - 1;
@@ -135,5 +138,5 @@ status_t write_tss(tss_desc_t* tss_desc, uint64_t tss_addr) {
 
     tss_desc->reserved = 0;
 
-    return STATUS_SUCCESS;
+    return KSTATUS_SUCCESS;
 }

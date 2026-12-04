@@ -50,9 +50,9 @@ extern void reload_gdt(gdt_ptr_t *gdt_ptr, uint16_t code_selector, uint16_t data
 extern bool check_long_mode(void);
 extern void load_tss(uint16_t tss_selector);
 
-status_t kernel_init(boot_info_t *boot_info, uint64_t rsp, uint64_t cr3);
-status_t write_tss(tss_desc_t* tss_desc, uint64_t tss_addr);
-status_t init_gdt(void);
+kstatus_t kernel_init(boot_info_t *boot_info, uint64_t rsp, uint64_t cr3);
+kstatus_t write_tss(tss_desc_t* tss_desc, uint64_t tss_addr);
+kstatus_t init_gdt(void);
 
 
 #endif // KERNEL_H

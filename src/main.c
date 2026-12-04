@@ -21,9 +21,11 @@ void kmain(boot_info_t *boot_info) {
 
     puts("[kernel] Hello, kernel World!\n");
 
-    status_t status = kernel_init(boot_info, rsp, cr3);
-    if (RETURN_ERROR(status)) {
-        puts("[kernel] ERROR: Kernel initialization failed.\n");
+    kstatus_t status = kernel_init(boot_info, rsp, cr3);
+    if (kstatus_failed(status)) {
+        puts("[kernel] ERROR: Kernel initialization failed: ");
+        puts(kstatus_str(status));
+        puts("\n");
         halt();
     }
 
@@ -37,6 +39,6 @@ void kmain(boot_info_t *boot_info) {
         }
     }
 
-    puts(STATUS_IS_SUCCESS(status) ? "[kernel] SUCCESS: Kernel initialized successfully.\n" : "[kernel] FAIL: Kernel initialization failed.\n");
+    puts(kstatus_succeeded(status) ? "[kernel] SUCCESS: Kernel initialized successfully.\n" : "[kernel] FAIL: Kernel initialization failed.\n");
     halt();
 }
