@@ -1,9 +1,19 @@
 ENTRY(kmain)
 SECTIONS {
   . = 0xFFFFFFFF80000000;
+  __kernel_start = .;
   .text   : { *(.text*) }
   .rodata : ALIGN(4096) { *(.rodata*) }
   .data   : ALIGN(4096) { *(.data*) }
+  /* Compiler-emitted constructors (e.g. KASAN global registration), run by kmain. */
+  .init_array : ALIGN(8) {
+    __init_array_start = .;
+    KEEP(*(SORT_BY_INIT_PRIORITY(.init_array.*)))
+    KEEP(*(.init_array))
+    __init_array_end = .;
+  }
   .bss    : ALIGN(4096) { *(COMMON) *(.bss*) }
-  /DISCARD/ : { *(.note*) *(.comment) *(.eh_frame*) }
+  __kernel_end = .;
+  /* The kernel never exits, so destructors are dropped. */
+  /DISCARD/ : { *(.note*) *(.comment) *(.eh_frame*) *(.fini_array*) }
 }

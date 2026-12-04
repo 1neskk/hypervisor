@@ -2,7 +2,7 @@
 
 ELF microkernel, no VMX code reached yet.
 
-EDK2 UEFI bootloader code not included yet, probably will create a separate repo.
+EDK2 UEFI bootloader code not included, probably will create a separate repo.
 
 ## TODO
 - [ ] IDT for #DF and, consequentially, triple fault handling
@@ -11,6 +11,25 @@ EDK2 UEFI bootloader code not included yet, probably will create a separate repo
 - [ ] CPUID feature detection (for `VMX`)
 - [ ] ACPI
 - [ ] VMX module (`CR4.VMXE`, `VMXON`, `VMEXIT`, etc.)
+
+## Building
+Requires CMake 3.21+, Ninja, NASM and either GCC (GNU ld) or Clang (LLD).
+
+```
+make                  # Release build (-O2 -DNDEBUG)
+make debug            # Debug build   (-O0 -g3 -fno-omit-frame-pointer)
+make asan             # Address Sanitization + Undefined Behavior Sanitization (ASan + UBSan)
+make clean            # Deletes the build directory
+make help             # Prits help message
+```
+
+The kernel is written to `build/<preset>/kernel.elf` (with `compile_commands.json` next to it).
+
+The ASan configuration links a small in-kernel runtime (`src/sanitizers/`) that reports over serial:
+- **KASAN** shadows only the kernel image (a static 512 KiB shadow covering up to 4 MiB), so it catches
+  out-of-bounds accesses to globals, including through `memcpy`/`memset`/`memmove`. The stack, boot info and
+  HHDM are not checked yet. It halts on the first report.
+- **UBSan** reports each check site once and keeps running, except for `__builtin_unreachable`.
 
 ## QEMU
 Tested on QEMU with OVMF:

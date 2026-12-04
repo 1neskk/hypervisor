@@ -2,11 +2,22 @@
 
 static __attribute__((noreturn)) void halt(void) { for(;;) __asm__ volatile("cli; hlt"); }
 
+// Bounds of .init_array, see link.ld.
+extern void (*const __init_array_start[])(void);
+extern void (*const __init_array_end[])(void);
+
+static void run_constructors(void) {
+    for (void (*const *ctor)(void) = __init_array_start; ctor != __init_array_end; ctor++)
+        (*ctor)();
+}
+
 void kmain(boot_info_t *boot_info) {
     uint64_t rsp, cr3;
     __asm__ volatile( "mov %%rsp, %0;"
                       "mov %%cr3, %1;"
                       : "=r"(rsp), "=r"(cr3));
+
+    run_constructors();
 
     puts("[kernel] Hello, kernel World!\n");
 
