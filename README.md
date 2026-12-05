@@ -4,6 +4,7 @@ Higher-half ELF microkernel, no VMX code reached yet.
 
 EDK2 UEFI bootloader code not included, probably will create a separate repo.
 
+<img width="1344" height="1088" alt="diagram" src="https://github.com/user-attachments/assets/e9caec41-b465-4aed-917d-83aa1c9aad3f" />
 
 ## Requirements
 - x86_64 Intel CPU with VT-x, including EPT, unrestricted guest and VPID (AMD-V/SVM not supported yet).
