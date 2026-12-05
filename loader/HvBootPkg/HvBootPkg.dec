@@ -1,0 +1,25 @@
+## @file
+#  HvBoot package declaration file.
+#
+#  UEFI application that loads a higher-half ELF64 kernel and hands it a
+#  BOOT_INFO structure after ExitBootServices().
+#
+##
+
+[Defines]
+  DEC_SPECIFICATION = 0x00010005
+  PACKAGE_NAME      = HvBootPkg
+  PACKAGE_GUID      = aff3f44b-48ce-44d2-849a-bb22d30fbf3b
+  PACKAGE_VERSION   = 0.1
+
+[Includes]
+  Include
+
+[LibraryClasses]
+# inherited from MdePkg
+
+[Guids]
+# nothing yet
+
+[Protocols]
+# nothing yet

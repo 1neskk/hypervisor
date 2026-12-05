@@ -1,0 +1,44 @@
+[Defines]
+  INF_VERSION    = 0x00010017
+  BASE_NAME      = HvBoot
+  FILE_GUID      = e6b87f93-c214-480d-82d7-bb47e4c8fa74
+  MODULE_TYPE    = UEFI_APPLICATION
+  VERSION_STRING = 1.0
+  ENTRY_POINT    = UefiMain
+
+[Sources]
+  HvBoot.h
+  Elf64.h
+  Main.c
+  File.c
+  Elf.c
+  Paging.c
+  SystemInfo.c
+  Handoff.c
+
+[Sources.X64]
+  X64/Trampoline.nasm
+
+[Packages]
+  MdePkg/MdePkg.dec
+  HvBootPkg/HvBootPkg.dec
+
+[LibraryClasses]
+  UefiApplicationEntryPoint
+  UefiBootServicesTableLib
+  UefiLib
+  BaseLib
+  BaseMemoryLib
+  MemoryAllocationLib
+  DebugLib
+  FileHandleLib
+
+[Protocols]
+  gEfiLoadedImageProtocolGuid
+  gEfiSimpleFileSystemProtocolGuid
+  gEfiGraphicsOutputProtocolGuid
+
+[Guids]
+  gEfiAcpi20TableGuid
+  gEfiAcpi10TableGuid
+  gEfiFileInfoGuid
