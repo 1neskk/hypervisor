@@ -1,5 +1,6 @@
 #ifndef BOOT_INFO_H
 #define BOOT_INFO_H
+#include <stddef.h>
 #include <stdint.h>
 
 #define BOOT_INFO_MAGIC 0x4F464E49544F4F42ULL // BOOTINFO
@@ -56,5 +57,17 @@ typedef struct {
 
     uint64_t rsdp;
 } boot_info_t;
+
+// The loader builds these structures from its own copy of the layout
+// (loader/HvBootPkg/Include/BootInfo.h, which asserts the same sizes), so
+// any drift between the two breaks the build instead of the boot.
+_Static_assert(sizeof(boot_mem_region_t)            == 24, "boot_mem_region_t size");
+_Static_assert(sizeof(boot_framebuffer_t)           == 48, "boot_framebuffer_t size");
+_Static_assert(sizeof(boot_info_t)                  == 120, "boot_info_t size");
+_Static_assert(offsetof(boot_mem_region_t, type)    == 16, "boot_mem_region_t type offset");
+_Static_assert(offsetof(boot_info_t, hhdm_offset)   == 16, "boot_info_t hhdm_offset offset");
+_Static_assert(offsetof(boot_info_t, mem_map)       == 48, "boot_info_t mem_map offset");
+_Static_assert(offsetof(boot_info_t, framebuffer)   == 64, "boot_info_t framebuffer offset");
+_Static_assert(offsetof(boot_info_t, rsdp)          == 112, "boot_info_t rsdp offset");
 
 #endif // BOOT_INFO_H
