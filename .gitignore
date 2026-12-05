@@ -1,5 +1,5 @@
-qemu/
 *.o
 *.d
 *.elf
 build/
+qemu/
