@@ -60,7 +60,7 @@ target_include_directories(kernel PRIVATE src)
 target_compile_options(kernel PRIVATE
   $<$<COMPILE_LANGUAGE:C>:
     -ffreestanding -fno-stack-protector -fno-pie -fno-pic
-    -mno-red-zone -mcmodel=kernel
+    -mno-red-zone -mcmodel=kernel -mgeneral-regs-only
     -Wall -Wextra -Werror -Wno-unused-parameter -Wno-unused-function
   >
 )
