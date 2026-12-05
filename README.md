@@ -1,8 +1,14 @@
 # Type-1 Hypervisor
 
-ELF microkernel, no VMX code reached yet.
+Higher-half ELF microkernel, no VMX code reached yet.
 
 EDK2 UEFI bootloader code not included, probably will create a separate repo.
+
+## Requirements
+- x86_64 Intel CPU with VT-x, including EPT, unrestricted guest and VPID (AMD-V/SVM not supported yet).
+- Intel VT-d IOMMU with interrupt remapping (required for device passthrough).
+- UEFI firmware with VT-x and VT-d enabled; CSM disabled so GPUs initialize via GOP.
+- One GPU per guest that needs a display (e.g. iGPU + dGPU, with the iGPU kept enabled in firmware).
 
 ## TODO
 - [ ] IDT for #DF and, consequentially, triple fault handling
@@ -46,3 +52,6 @@ qemu-system-x86_64 \
     -d int,guest_errors -D qemu.log \
     -s -S
 ```
+
+## References
+- [OSDev](https://wiki.osdev.org/)

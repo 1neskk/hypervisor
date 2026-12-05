@@ -39,6 +39,7 @@ void kmain(boot_info_t *boot_info) {
         }
     }
 
+    // "FAIL" branch is never reached since kernel_init() halts on failure, but this is here for completeness.
     puts(kstatus_succeeded(status) ? "[kernel] SUCCESS: Kernel initialized successfully.\n" : "[kernel] FAIL: Kernel initialization failed.\n");
     halt();
 }
