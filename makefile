@@ -14,7 +14,14 @@ release_FLAGS := -DCMAKE_BUILD_TYPE=Release
 debug_FLAGS   := -DCMAKE_BUILD_TYPE=Debug
 asan_FLAGS    := -DCMAKE_BUILD_TYPE=ASan
 
-.PHONY: all $(CONFIGS) clean help
+# Change this to your EDK2 clone path if you want to build the UEFI loader
+EDK2_DIR         ?= $(HOME)/sources/edk2-workspace/edk2
+LOADER_TARGET    ?= DEBUG
+LOADER_TOOLCHAIN ?= GCC
+LOADER_WS        := $(abspath $(BUILD_ROOT))/loader
+LOADER_EFI       := $(LOADER_WS)/Build/HvBootPkg/$(LOADER_TARGET)_$(LOADER_TOOLCHAIN)/X64/HvBoot.efi
+
+.PHONY: all $(CONFIGS) loader clean help
 
 all: release
 
@@ -28,6 +35,19 @@ $(BUILD_ROOT)/%/$(BUILD_FILE):
 
 .PRECIOUS: $(BUILD_ROOT)/%/$(BUILD_FILE)
 
+loader: SHELL := /bin/bash
+loader:
+	@test -f '$(EDK2_DIR)/edksetup.sh' || { echo "EDK2 not found at '$(EDK2_DIR)'; set EDK2_DIR" >&2; exit 1; }
+	@echo "Building loader ($(LOADER_TARGET)_$(LOADER_TOOLCHAIN))..."
+	@mkdir -p '$(LOADER_WS)/Conf'
+	@export WORKSPACE='$(LOADER_WS)' CONF_PATH='$(LOADER_WS)/Conf' \
+	        EDK_TOOLS_PATH='$(EDK2_DIR)/BaseTools' \
+	        PACKAGES_PATH='$(CURDIR)/loader:$(EDK2_DIR)' && \
+	    . '$(EDK2_DIR)/edksetup.sh' > /dev/null && \
+	    build -p HvBootPkg/HvBootPkg.dsc -a X64 -b $(LOADER_TARGET) -t $(LOADER_TOOLCHAIN) -n $(JOBS) -s
+	@cp '$(LOADER_EFI)' '$(LOADER_WS)/hvboot.efi'
+	@echo "Loader written to $(LOADER_WS)/hvboot.efi"
+
 clean:
 	rm -rf $(BUILD_ROOT)
 
@@ -38,5 +58,6 @@ help:
 	@echo "  release    - Build the Release configuration"
 	@echo "  debug      - Build the Debug configuration"
 	@echo "  asan       - Build the sanitizer configuration (ASan + UBSan)"
+	@echo "  loader     - Build the UEFI loader (hvboot.efi) with EDK2 at EDK2_DIR"
 	@echo "  clean      - Delete the build directory"
 	@echo "  help       - Show this help message"

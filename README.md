@@ -24,11 +24,17 @@ Requires CMake 3.21+, Ninja, NASM and either GCC (GNU ld) or Clang (LLD).
 make                  # Release build (-O2 -DNDEBUG)
 make debug            # Debug build   (-O0 -g3 -fno-omit-frame-pointer)
 make asan             # Address Sanitization + Undefined Behavior Sanitization (ASan + UBSan)
+make loader           # UEFI loader (EDK2 HvBootPkg)
 make clean            # Deletes the build directory
 make help             # Prints a help message
 ```
 
 The kernel is written to `build/<preset>/kernel.elf` (with `compile_commands.json` next to it).
+
+The loader is written to `build/loader/hvboot.efi`. `make loader` needs an EDK2 clone with BaseTools built,
+at `EDK2_DIR` (default `~/sources/edk2-workspace/edk2`). `LOADER_TARGET` picks the EDK2 target (default `DEBUG`).
+The loader reads `\kernel.elf` from the volume it was started from, so an ESP holding the loader as
+`\EFI\BOOT\BOOTX64.EFI` and the kernel as `\kernel.elf` boots straight into the kernel.
 
 The ASan configuration links a small in-kernel runtime (`src/sanitizers/`) that reports over serial:
 - **KASAN** shadows only the kernel image (a static 512 KiB shadow covering up to 4 MiB), so it catches
