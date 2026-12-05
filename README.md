@@ -4,6 +4,7 @@ Higher-half ELF microkernel, no VMX code reached yet.
 
 EDK2 UEFI bootloader code not included, probably will create a separate repo.
 
+
 ## Requirements
 - x86_64 Intel CPU with VT-x, including EPT, unrestricted guest and VPID (AMD-V/SVM not supported yet).
 - Intel VT-d IOMMU with interrupt remapping (required for device passthrough).
@@ -17,6 +18,7 @@ EDK2 UEFI bootloader code not included, probably will create a separate repo.
 - [ ] CPUID feature detection (for `VMX`)
 - [ ] ACPI
 - [ ] VMX module (`CR4.VMXE`, `VMXON`, `VMEXIT`, etc.)
+- [ ] UART
 
 ## Building
 Requires CMake 3.21+, Ninja, NASM and either GCC (GNU ld) or Clang (LLD).
