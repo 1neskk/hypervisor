@@ -27,7 +27,7 @@ make                  # Release build (-O2 -DNDEBUG)
 make debug            # Debug build   (-O0 -g3 -fno-omit-frame-pointer)
 make asan             # Address Sanitization + Undefined Behavior Sanitization (ASan + UBSan)
 make clean            # Deletes the build directory
-make help             # Prits help message
+make help             # Prints a help message
 ```
 
 The kernel is written to `build/<preset>/kernel.elf` (with `compile_commands.json` next to it).
