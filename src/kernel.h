@@ -3,7 +3,6 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include "status.h"
-#include "serial.h"
 #include "boot_info.h"
 
 typedef struct __attribute__((packed)) __attribute__((aligned(8))) {
@@ -45,6 +44,10 @@ typedef struct __attribute__((packed)) __attribute__((aligned(8))) {
     gdt_entry_t seg[3];
     tss_desc_t tss;
 } gdt_t;
+
+#define GDT_KERNEL_CODE_SELECTOR 0x08
+#define GDT_KERNEL_DATA_SELECTOR 0x10
+#define GDT_TSS_SELECTOR         0x18
 
 extern void reload_gdt(gdt_ptr_t *gdt_ptr, uint16_t code_selector, uint16_t data_selector);
 extern bool check_long_mode(void);

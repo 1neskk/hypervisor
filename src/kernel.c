@@ -1,5 +1,8 @@
 #include <stddef.h>
 #include "kernel.h"
+#include "arch/exception.h"
+#include "arch/idt.h"
+#include "serial.h"
 
 static uint64_t bss_probe[512];
 
@@ -22,6 +25,9 @@ _Static_assert(sizeof(tss64_t)                  == 104, "TSS size");
 _Static_assert(sizeof(tss_desc_t)               == 16, "TSS descriptor size");
 _Static_assert(offsetof(tss64_t, ist)           == 0x24, "IST1 offset in TSS");
 _Static_assert(offsetof(tss64_t, iomap_base)    == 0x66, "I/O map base offset in TSS");
+_Static_assert(offsetof(gdt_t, seg[1])          == GDT_KERNEL_CODE_SELECTOR, "code selector");
+_Static_assert(offsetof(gdt_t, seg[2])          == GDT_KERNEL_DATA_SELECTOR, "data selector");
+_Static_assert(offsetof(gdt_t, tss)             == GDT_TSS_SELECTOR, "TSS selector");
 
 kstatus_t kernel_init(boot_info_t *boot_info, uint64_t rsp, uint64_t cr3) {
     if (boot_info->magic != BOOT_INFO_MAGIC || boot_info->version != BOOT_INFO_VERSION
@@ -91,6 +97,13 @@ kstatus_t kernel_init(boot_info_t *boot_info, uint64_t rsp, uint64_t cr3) {
         return status;
     }
 
+    status = exception_init(GDT_KERNEL_CODE_SELECTOR);
+    if (kstatus_failed(status)) {
+        puts("[kernel] ERROR: Failed to install the IDT.\n");
+        return status;
+    }
+    puts("[kernel] IDT installed.\n");
+
     return KSTATUS_SUCCESS;
 }
 
@@ -98,9 +111,10 @@ kstatus_t init_gdt(void) {
     __asm__ volatile("cli");
     kstatus_t status;
 
-    tss.ist[0] = (uint64_t)(ist_df  + IST_STACK_SIZE);
-    tss.ist[1] = (uint64_t)(ist_nmi + IST_STACK_SIZE);
-    tss.ist[2] = (uint64_t)(ist_mc  + IST_STACK_SIZE);
+    // IST slots are 1-based in the IDT gate and 0-based in the TSS.
+    tss.ist[IST_DF  - 1] = (uint64_t)(ist_df  + IST_STACK_SIZE);
+    tss.ist[IST_NMI - 1] = (uint64_t)(ist_nmi + IST_STACK_SIZE);
+    tss.ist[IST_MC  - 1] = (uint64_t)(ist_mc  + IST_STACK_SIZE);
     tss.iomap_base = sizeof(tss64_t);
 
     status = write_tss(&gdt.tss, (uint64_t)&tss);
@@ -114,8 +128,8 @@ kstatus_t init_gdt(void) {
         .base = (uint64_t)&gdt
     };
 
-    reload_gdt(&gdt_ptr, 0x08, 0x10);   // lgdt + reload CS/SS/DS/ES
-    load_tss(0x18);                     // ltr
+    reload_gdt(&gdt_ptr, GDT_KERNEL_CODE_SELECTOR, GDT_KERNEL_DATA_SELECTOR); // lgdt + reload CS/SS/DS/ES
+    load_tss(GDT_TSS_SELECTOR);                                               // ltr
 
     return KSTATUS_SUCCESS;
 }

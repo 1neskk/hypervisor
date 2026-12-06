@@ -9,7 +9,7 @@ Higher-half ELF microkernel, no VMX code reached yet.
 - One GPU per guest that needs a display (e.g. iGPU + dGPU, with the iGPU kept enabled in firmware).
 
 ## TODO
-- [ ] IDT for #DF and, consequentially, triple fault handling
+- [x] IDT for #DF and, consequentially, triple fault handling
 - [ ] GOP framebuffer console (optional)
 - [ ] Memory pipeline (phys mem alloc, virt mem, kernel heap, etc.)
 - [ ] CPUID feature detection (for `VMX`)
@@ -24,6 +24,7 @@ Requires CMake 3.21+, Ninja, NASM and either GCC (GNU ld) or Clang (LLD).
 make                  # Release build (-O2 -DNDEBUG)
 make debug            # Debug build   (-O0 -g3 -fno-omit-frame-pointer)
 make asan             # Address Sanitization + Undefined Behavior Sanitization (ASan + UBSan)
+make test             # Host unit tests (tests/, system compiler under ASan + UBSan, run by ctest)
 make loader           # UEFI loader (EDK2 HvBootPkg)
 make clean            # Deletes the build directory
 make help             # Prints a help message
@@ -60,3 +61,4 @@ qemu-system-x86_64 \
 
 ## References
 - [OSDev](https://wiki.osdev.org/)
+- [Intel® SDM Vol. 3A](https://www.intel.com/content/dam/www/public/us/en/documents/manuals/64-ia-32-architectures-software-developer-vol-3a-part-1-manual.pdf)

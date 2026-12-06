@@ -304,7 +304,7 @@ Each gate leaves something usable on its own: a hardware report, a one-OS hyperv
 
 ### Phase A · Foundations
 
-- **M1 · Kernel foundations** (in progress). Scope: IDT and exception handlers (#DF, NMI, #MC on the existing IST stacks), polled 16550 UART, physical frame allocator from the `boot_info` memory map, VMM page tables, heap, panic path. Done so far: `kstatus_t`, KASAN/UBSAN, CMake presets, `-mgeneral-regs-only`, host tests, the EDK2 loader imported as `loader/HvBootPkg` (`make loader`). Exit test: a deliberate #PF prints decoded state on serial; the allocator survives a stress test.
+- **M1 · Kernel foundations** (in progress). Scope: IDT and exception handlers (#DF, NMI, #MC on the existing IST stacks), polled 16550 UART, physical frame allocator from the `boot_info` memory map, VMM page tables, heap, panic path. Done so far: `kstatus_t`, KASAN/UBSAN, CMake presets, `-mgeneral-regs-only`, host tests, the EDK2 loader imported as `loader/HvBootPkg` (`make loader`), the IDT with serial exception reports (#DF, NMI and #MC on IST1–3). Exit test: a deliberate #PF prints decoded state on serial; the allocator survives a stress test.
 - **M2 · Discovery and per-CPU state.** Scope: CPUID and VMX capability MSRs, ACPI parser (MADT, DMAR, MCFG, FADT), per-CPU GDT, TSS and stacks. Exit test: the serial report lists 20 threads, the DMAR units and every VMX feature the design needs.
 
 **Gate 1 · the hardware can run this design.**
