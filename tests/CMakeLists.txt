@@ -1,0 +1,38 @@
+# Host unit tests: hardware-independent kernel sources compiled with the
+# system compiler and libc, under ASan and UBSan. Built by `make test` into
+# build/test and run with ctest.
+cmake_minimum_required(VERSION 3.25)
+
+project(hypervisor_tests LANGUAGES C)
+
+set(CMAKE_C_STANDARD 23)
+set(CMAKE_C_STANDARD_REQUIRED ON)
+set(CMAKE_C_EXTENSIONS OFF)
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+if(NOT CMAKE_BUILD_TYPE)
+  set(CMAKE_BUILD_TYPE Debug CACHE STRING "Build configuration" FORCE)
+endif()
+
+if(NOT CMAKE_C_COMPILER_ID MATCHES "^(GNU|Clang)$")
+  message(FATAL_ERROR "Unsupported C compiler '${CMAKE_C_COMPILER_ID}': use GCC or Clang.")
+endif()
+
+enable_testing()
+
+set(KERNEL_SRC ${CMAKE_CURRENT_SOURCE_DIR}/../src)
+
+add_compile_options(
+  -Wall -Wextra -Werror -Wno-unused-parameter -Wno-unused-function
+  -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer
+)
+add_link_options(-fsanitize=address,undefined)
+
+# add_host_test(<name> <sources>...): one executable per test, with the
+# kernel's src/ on the include path so kernel headers resolve as in the kernel.
+function(add_host_test name)
+  add_executable(${name} ${ARGN})
+  target_include_directories(${name} PRIVATE ${KERNEL_SRC} ${CMAKE_CURRENT_SOURCE_DIR})
+  add_test(NAME ${name} COMMAND ${name})
+endfunction()
+
+add_host_test(test_idt test_idt.c ${KERNEL_SRC}/arch/idt.c)

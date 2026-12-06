@@ -1,4 +1,5 @@
 CMAKE      ?= cmake
+CTEST      ?= ctest
 CONFIG     ?= release 
 BUILD_ROOT ?= build
 CMAKE_ARGS ?=
@@ -21,7 +22,7 @@ LOADER_TOOLCHAIN ?= GCC
 LOADER_WS        := $(abspath $(BUILD_ROOT))/loader
 LOADER_EFI       := $(LOADER_WS)/Build/HvBootPkg/$(LOADER_TARGET)_$(LOADER_TOOLCHAIN)/X64/HvBoot.efi
 
-.PHONY: all $(CONFIGS) loader clean help
+.PHONY: all $(CONFIGS) test loader clean help
 
 all: release
 
@@ -34,6 +35,14 @@ $(BUILD_ROOT)/%/$(BUILD_FILE):
 	@ln -sfn $*/compile_commands.json $(BUILD_ROOT)/compile_commands.json
 
 .PRECIOUS: $(BUILD_ROOT)/%/$(BUILD_FILE)
+
+test: $(BUILD_ROOT)/test/$(BUILD_FILE)
+	@echo "Building and running host tests..."
+	@$(CMAKE) --build $(BUILD_ROOT)/test --parallel $(JOBS)
+	@$(CTEST) --test-dir $(BUILD_ROOT)/test --output-on-failure
+
+$(BUILD_ROOT)/test/$(BUILD_FILE):
+	$(CMAKE) -S tests -B $(@D) -G '$(CMAKE_GENERATOR)' $(CMAKE_ARGS)
 
 loader: SHELL := /bin/bash
 loader:
@@ -58,6 +67,7 @@ help:
 	@echo "  release    - Build the Release configuration"
 	@echo "  debug      - Build the Debug configuration"
 	@echo "  asan       - Build the sanitizer configuration (ASan + UBSan)"
+	@echo "  test       - Build and run the host unit tests (ASan + UBSan)"
 	@echo "  loader     - Build the UEFI loader (hvboot.efi) with EDK2 at EDK2_DIR"
 	@echo "  clean      - Delete the build directory"
 	@echo "  help       - Show this help message"
