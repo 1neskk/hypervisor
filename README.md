@@ -15,7 +15,7 @@ Higher-half ELF microkernel, no VMX code reached yet.
 - [ ] CPUID feature detection (for `VMX`)
 - [ ] ACPI
 - [ ] VMX module (`CR4.VMXE`, `VMXON`, `VMEXIT`, etc.)
-- [ ] UART
+- [x] UART
 
 ## Building
 Requires CMake 3.21+, Ninja, NASM and either GCC (GNU ld) or Clang (LLD).
@@ -48,17 +48,18 @@ Tested on QEMU with OVMF:
 ```
 qemu-system-x86_64 \
     -m 512M \
-    -cpu max \
+    -cpu host \
+    -accel kvm \
     -machine q35 \
     -drive if=pflash,format=raw,readonly=on,file=OVMF_CODE.fd \
     -drive if=pflash,format=raw,file=OVMF_VARS.fd \
     -drive file=fat:rw:esp,format=raw \
     -serial stdio \
     -no-reboot -no-shutdown \
-    -d int,guest_errors -D qemu.log \
     -s -S
 ```
 
 ## References
 - [OSDev](https://wiki.osdev.org/)
 - [Intel® SDM Vol. 3A](https://www.intel.com/content/dam/www/public/us/en/documents/manuals/64-ia-32-architectures-software-developer-vol-3a-part-1-manual.pdf)
+- [PC16550D Universal Asynchronous Receiver/Transmitter With FIFOs](https://media.digikey.com/pdf/Data%20Sheets/Texas%20Instruments%20PDFs/PC16550D.pdf)

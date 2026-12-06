@@ -13,6 +13,8 @@ static void run_constructors(void) {
 }
 
 void kmain(boot_info_t *boot_info) {
+    uart_init();
+
     uint64_t rsp, cr3;
     __asm__ volatile( "mov %%rsp, %0;"
                       "mov %%cr3, %1;"
