@@ -1,4 +1,5 @@
 #include "kernel.h"
+#include "serial.h"
 
 static __attribute__((noreturn)) void halt(void) { for(;;) __asm__ volatile("cli; hlt"); }
 
