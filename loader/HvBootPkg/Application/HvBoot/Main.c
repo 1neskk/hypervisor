@@ -21,6 +21,7 @@ EFI_STATUS EFIAPI UefiMain(
     UINT64            MaxPhys;
     UINT64            *Pml4;
     HANDOFF           Handoff;
+    EFI_PHYSICAL_ADDRESS  VmmPool;
 
     DEBUG ((DEBUG_INFO, "[+] HvBoot started.\n"));
 
@@ -52,6 +53,12 @@ EFI_STATUS EFIAPI UefiMain(
         return Status;
     }
 
+    Status = VmmPoolAllocate (&VmmPool);
+    if (EFI_ERROR (Status)) {
+        DEBUG ((DEBUG_ERROR, "[-] Failed to reserve the VMM pool: %r\n", Status));
+        return Status;
+    }
+
     // A missing framebuffer is not fatal (headless machines).
     Status = CollectFramebuffer (&Framebuffer);
     if (EFI_ERROR (Status)) {
@@ -80,7 +87,7 @@ EFI_STATUS EFIAPI UefiMain(
         return Status;
     }
 
-    Status = ExitAndJump (ImageHandle, &Handoff, &Kernel, Pml4, &Framebuffer, AcpiRsdp);
+    Status = ExitAndJump (ImageHandle, &Handoff, &Kernel, Pml4, &Framebuffer, AcpiRsdp, VmmPool);
 
     // Only reached if ExitBootServices() failed.
     DEBUG ((DEBUG_ERROR, "[-] Handoff failed: %r\n", Status));

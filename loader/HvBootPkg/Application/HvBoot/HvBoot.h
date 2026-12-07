@@ -22,6 +22,16 @@
 #define HVBOOT_MEM_KERNEL       ((EFI_MEMORY_TYPE)0x80000001)
 #define HVBOOT_MEM_PAGE_TABLES  ((EFI_MEMORY_TYPE)0x80000002)
 #define HVBOOT_MEM_BOOT_DATA    ((EFI_MEMORY_TYPE)0x80000003)
+#define HVBOOT_MEM_VMM_POOL     ((EFI_MEMORY_TYPE)0x80000004)
+
+//
+// Memory the kernel allocates everything from (BOOT_INFO.VmmPoolPhys). Today
+// the loader exits boot services, so the type only labels the pool in the
+// map. Once the firmware keeps running and boots Windows (milestone M3), the
+// pool must be EfiReservedMemoryType so that no OS ever uses it, and
+// BOOT_INFO stays the only place that says where it is.
+//
+#define VMM_POOL_SIZE       SIZE_64MB
 
 //
 // Virtual layout.
@@ -112,6 +122,10 @@ EFI_STATUS GetMaxPhysicalAddress(
     OUT UINT64                  *MaxPhys
 );
 
+EFI_STATUS VmmPoolAllocate(
+    OUT EFI_PHYSICAL_ADDRESS  *VmmPool
+);
+
 EFI_STATUS HandoffAllocate(
     OUT HANDOFF  *Handoff
 );
@@ -122,7 +136,8 @@ EFI_STATUS ExitAndJump(
     IN CONST LOADED_KERNEL     *Kernel,
     IN UINT64                  *Pml4,
     IN CONST BOOT_FRAMEBUFFER  *Framebuffer,
-    IN UINT64                  AcpiRsdp
+    IN UINT64                  AcpiRsdp,
+    IN EFI_PHYSICAL_ADDRESS    VmmPool
 );
 
 //

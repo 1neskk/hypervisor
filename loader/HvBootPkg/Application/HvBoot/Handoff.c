@@ -107,6 +107,25 @@ EFI_STATUS GetMaxPhysicalAddress(
 }
 
 /**
+  Reserves the VMM's memory pool: VMM_POOL_SIZE bytes, physically
+  contiguous, anywhere in RAM.  The kernel's frame allocator manages it.
+**/
+EFI_STATUS VmmPoolAllocate(
+    OUT EFI_PHYSICAL_ADDRESS  *VmmPool
+)
+{
+    EFI_STATUS  Status;
+
+    Status = gBS->AllocatePages (AllocateAnyPages, HVBOOT_MEM_VMM_POOL, EFI_SIZE_TO_PAGES (VMM_POOL_SIZE), VmmPool);
+    if (EFI_ERROR (Status)) {
+        return Status;
+    }
+
+    DEBUG ((DEBUG_INFO, "[+] VMM pool at %Lx, %Lu MiB.\n", *VmmPool, (UINT64)VMM_POOL_SIZE / SIZE_1MB));
+    return EFI_SUCCESS;
+}
+
+/**
   Allocates everything the handoff writes after ExitBootServices(): the
   BOOT_INFO and its memory-map array (one HVBOOT_MEM_BOOT_DATA block), the
   kernel stack, and a buffer for the final UEFI memory map.
@@ -207,6 +226,9 @@ STATIC UINT32 TranslateMemoryType(
         case HVBOOT_MEM_BOOT_DATA:
             return BootMemBootData;
 
+        case HVBOOT_MEM_VMM_POOL:
+            return BootMemVmmPool;
+
         default:
             return BootMemReserved;
     }
@@ -278,7 +300,8 @@ EFI_STATUS ExitAndJump(
     IN CONST LOADED_KERNEL     *Kernel,
     IN UINT64                  *Pml4,
     IN CONST BOOT_FRAMEBUFFER  *Framebuffer,
-    IN UINT64                  AcpiRsdp
+    IN UINT64                  AcpiRsdp,
+    IN EFI_PHYSICAL_ADDRESS    VmmPool
 )
 {
     EFI_STATUS  Status;
@@ -333,6 +356,8 @@ EFI_STATUS ExitAndJump(
                                );
     CopyMem (&BootInfo->Framebuffer, Framebuffer, sizeof (BOOT_FRAMEBUFFER));
     BootInfo->AcpiRsdp = AcpiRsdp;
+    BootInfo->VmmPoolPhys = VmmPool;
+    BootInfo->VmmPoolSize = VMM_POOL_SIZE;
 
     DEBUG ((
         DEBUG_INFO,

@@ -75,7 +75,7 @@ Why this split: Windows cannot boot without UEFI boot services, and the real fir
 1. The firmware boots `hvboot.efi` from the EFI system partition as the default entry. Windows Boot Manager and GRUB stay in the menu as fallbacks.
 2. hvboot reads `hv.cfg`: the RAM split, which device belongs to whom, and the Linux kernel, initramfs and command line.
 3. hvboot allocates the VMM's memory and all of Linux's RAM as `EfiReservedMemoryType`, so neither the firmware nor Windows ever uses it. Part of Linux's RAM must sit below 4 GiB.
-4. hvboot loads `vmm.elf` (higher half, as today), `vmlinuz` and the initramfs into that memory. It then builds the VMM's page tables and `boot_info` v2.
+4. hvboot loads `vmm.elf` (higher half, as today), `vmlinuz` and the initramfs into that memory. It then builds the VMM's page tables and `boot_info`.
 5. hvboot calls the VMM on the boot CPU through a trampoline that switches to the VMM's CR3, GDT and stack. The VMM runs VMXON and copies the caller's registers into a guest VMCS.
 6. The VMM's VMLAUNCH resumes hvboot at the return address. From here on, hvboot and the firmware run as guest 0.
 7. hvboot runs the same entry on every other core with `EFI_MP_SERVICES_PROTOCOL.StartupAllAPs`. Each core returns to the firmware's idle loop, now in VMX non-root mode.
@@ -83,7 +83,7 @@ Why this split: Windows cannot boot without UEFI boot services, and the real fir
 9. On the first switch to guest 1, the VMM enters Linux's 64-bit entry point on vCPU 0. It first builds the identity page table and GDT that the boot protocol requires, inside Linux's RAM.
 10. Linux receives a filled `boot_params`: e820 map, command line, initramfs location, and `acpi_rsdp_addr` pointing at the synthetic tables. Its other vCPUs wait for SIPI until Linux starts them.
 
-`boot_info` v2 adds the per-CPU list (processor number to APIC ID), the reserved regions for Linux and the VMM heap, the parsed config, and where the Linux images were loaded.
+`boot_info` v2 (M1) carries the VMM pool: the one contiguous block hvboot reserves for the VMM, which the frame allocator manages. Later versions add the per-CPU list (processor number to APIC ID), the reserved regions for Linux, the parsed config, and where the Linux images were loaded. Today hvboot labels the pool with its own memory type; once the firmware keeps running (M3), it allocates the pool as `EfiReservedMemoryType` and `boot_info` remains the only record of where it is.
 
 Steps 5 to 7 are the well-trodden part: [MiniVisor](https://github.com/tandasat/MiniVisorPkg) and [SimpleVisor](https://github.com/ionescu007/SimpleVisor) both run as UEFI code and virtualize every processor before the OS boots. Read their per-core launch and INIT/SIPI handling before writing this one.
 
