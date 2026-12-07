@@ -48,6 +48,8 @@ add_executable(kernel
   src/mem.c
   src/panic.c
   src/mm/hhdm.c
+  src/mm/frame_alloc.c
+  src/mm/pmm.c
   src/arch/idt.c
   src/arch/exception.c
   src/arch/exception_entry.asm

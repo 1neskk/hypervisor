@@ -3,6 +3,7 @@
 #include "arch/exception.h"
 #include "arch/idt.h"
 #include "mm/hhdm.h"
+#include "mm/pmm.h"
 #include "serial.h"
 
 static uint64_t bss_probe[512];
@@ -109,6 +110,16 @@ kstatus_t kernel_init(boot_info_t *boot_info, uint64_t rsp, uint64_t cr3) {
         return status;
     }
     puts("[kernel] IDT installed.\n");
+
+    status = pmm_init(boot_info);
+    if (kstatus_failed(status)) {
+        return status;
+    }
+
+    status = pmm_self_test();
+    if (kstatus_failed(status)) {
+        return status;
+    }
 
     return KSTATUS_SUCCESS;
 }

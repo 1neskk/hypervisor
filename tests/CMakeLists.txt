@@ -36,3 +36,4 @@ function(add_host_test name)
 endfunction()
 
 add_host_test(test_idt test_idt.c ${KERNEL_SRC}/arch/idt.c)
+add_host_test(test_frame_alloc test_frame_alloc.c ${KERNEL_SRC}/mm/frame_alloc.c)
