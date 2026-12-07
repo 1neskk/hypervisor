@@ -1,5 +1,6 @@
 #include <stddef.h>
 #include <stdint.h>
+#include "mem.h"
 
 #ifdef __SANITIZE_ADDRESS__
 void __asan_loadN_noabort(uintptr_t addr, size_t size);

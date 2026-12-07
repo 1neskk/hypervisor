@@ -1,7 +1,7 @@
 #include "kernel.h"
+#include "mm/hhdm.h"
+#include "panic.h"
 #include "serial.h"
-
-static __attribute__((noreturn)) void halt(void) { for(;;) __asm__ volatile("cli; hlt"); }
 
 // Bounds of .init_array, see link.ld.
 extern void (*const __init_array_start[])(void);
@@ -29,12 +29,12 @@ void kmain(boot_info_t *boot_info) {
         puts("[kernel] ERROR: Kernel initialization failed: ");
         puts(kstatus_str(status));
         puts("\n");
-        halt();
+        panic("[kernel] kernel_init failed");
     }
 
     // Fills the framebuffer with a color if available.
     if (boot_info->framebuffer.base) {
-        volatile uint32_t *fb = (volatile uint32_t *)(boot_info->framebuffer.base + boot_info->hhdm_offset);
+        volatile uint32_t *fb = phys_to_virt(boot_info->framebuffer.base);
         for (uint32_t y = 0; y < boot_info->framebuffer.height; y++) {
             for (uint32_t x = 0; x < boot_info->framebuffer.width; x++) {
                 fb[y * (boot_info->framebuffer.pitch / (boot_info->framebuffer.bpp / 8)) + x] = 0xFFFFFFFF; // ARGB
@@ -42,7 +42,7 @@ void kmain(boot_info_t *boot_info) {
         }
     }
 
-    // "FAIL" branch is never reached since kernel_init() halts on failure, but this is here for completeness.
+    // "FAIL" branch is never reached since kmain() panics on failure, but this is here for completeness.
     puts(kstatus_succeeded(status) ? "[kernel] SUCCESS: Kernel initialized successfully.\n" : "[kernel] FAIL: Kernel initialization failed.\n");
-    halt();
+    halt_forever();
 }

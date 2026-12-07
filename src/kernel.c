@@ -2,6 +2,7 @@
 #include "kernel.h"
 #include "arch/exception.h"
 #include "arch/idt.h"
+#include "mm/hhdm.h"
 #include "serial.h"
 
 static uint64_t bss_probe[512];
@@ -35,6 +36,11 @@ kstatus_t kernel_init(boot_info_t *boot_info, uint64_t rsp, uint64_t cr3) {
         return KSTATUS_INVALID_ARGUMENT;
     }
 
+    kstatus_t status = hhdm_init(boot_info->hhdm_offset);
+    if (kstatus_failed(status)) {
+        return status;
+    }
+
     kv("[kernel] boot_info    ", (uint64_t)boot_info);
     kv("[kernel] rsp          ", rsp);
     kv("[kernel] cr3          ", cr3);
@@ -55,7 +61,7 @@ kstatus_t kernel_init(boot_info_t *boot_info, uint64_t rsp, uint64_t cr3) {
     }
 
     uint64_t seen = 0, usable = 0;
-    boot_mem_region_t *mem_map = (boot_mem_region_t *)(boot_info->mem_map + boot_info->hhdm_offset);
+    boot_mem_region_t *mem_map = phys_to_virt(boot_info->mem_map);
     for (uint64_t i = 0; i < boot_info->mem_map_cnt; i++) {
         seen |= 1ull << mem_map[i].type;
         if (mem_map[i].type == boot_mem_type_usable)
@@ -73,7 +79,7 @@ kstatus_t kernel_init(boot_info_t *boot_info, uint64_t rsp, uint64_t cr3) {
         return KSTATUS_FAILURE;
     }
 
-    const char* sig = (const char*)(boot_info->rsdp + boot_info->hhdm_offset);
+    const char* sig = phys_to_virt(boot_info->rsdp);
     const char* expected_sig = "RSD PTR ";
     for (int i = 0; i < 8; i++) {
         if (!boot_info->rsdp || sig[i] != expected_sig[i]) {
@@ -92,7 +98,7 @@ kstatus_t kernel_init(boot_info_t *boot_info, uint64_t rsp, uint64_t cr3) {
         puts("[kernel] Long mode enabled.\n");
     }
 
-    kstatus_t status = init_gdt();
+    status = init_gdt();
     if (kstatus_failed(status)) {
         return status;
     }

@@ -1,5 +1,6 @@
 #include "arch/exception.h"
 #include "arch/idt.h"
+#include "panic.h"
 #include "serial.h"
 
 static idt_gate_t idt[IDT_ENTRIES] __attribute__((aligned(16)));
@@ -53,12 +54,6 @@ static inline uint64_t read_cr4(void) {
     uint64_t value;
     __asm__ volatile("mov %%cr4, %0" : "=r"(value));
     return value;
-}
-
-static __attribute__((noreturn)) void halt_forever(void) {
-    for (;;) {
-        __asm__ volatile("cli; hlt" : : : "memory", "cc");
-    }
 }
 
 kstatus_t exception_init(uint16_t code_selector) {
