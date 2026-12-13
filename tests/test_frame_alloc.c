@@ -57,8 +57,8 @@ static void test_init_rejects_bad_pools(void) {
     frame_alloc_t fa;
     void *mem = bitmap_mem(16);
 
-    CHECK_EQ(frame_alloc_init(NULL, BASE, 16 * PAGE_SIZE, mem), KSTATUS_INVALID_ARGUMENT);
-    CHECK_EQ(frame_alloc_init(&fa, BASE, 16 * PAGE_SIZE, NULL), KSTATUS_INVALID_ARGUMENT);
+    CHECK_EQ(frame_alloc_init(nullptr, BASE, 16 * PAGE_SIZE, mem), KSTATUS_INVALID_ARGUMENT);
+    CHECK_EQ(frame_alloc_init(&fa, BASE, 16 * PAGE_SIZE, nullptr), KSTATUS_INVALID_ARGUMENT);
     CHECK_EQ(frame_alloc_init(&fa, BASE + 1, 16 * PAGE_SIZE, mem), KSTATUS_INVALID_ARGUMENT);
     CHECK_EQ(frame_alloc_init(&fa, BASE, 16 * PAGE_SIZE + 1, mem), KSTATUS_INVALID_ARGUMENT);
     CHECK_EQ(frame_alloc_init(&fa, BASE, 16 * PAGE_SIZE, (char *)mem + 8), KSTATUS_INVALID_ARGUMENT);
@@ -107,8 +107,8 @@ static void test_alloc_rejects_bad_requests(void) {
     frame_alloc_t *fa = &pool.fa;
     uint64_t phys;
 
-    CHECK_EQ(frame_alloc(NULL, 1, PAGE_SIZE, &phys), KSTATUS_INVALID_ARGUMENT);
-    CHECK_EQ(frame_alloc(fa, 1, PAGE_SIZE, NULL), KSTATUS_INVALID_ARGUMENT);
+    CHECK_EQ(frame_alloc(nullptr, 1, PAGE_SIZE, &phys), KSTATUS_INVALID_ARGUMENT);
+    CHECK_EQ(frame_alloc(fa, 1, PAGE_SIZE, nullptr), KSTATUS_INVALID_ARGUMENT);
     CHECK_EQ(frame_alloc(fa, 0, PAGE_SIZE, &phys), KSTATUS_INVALID_ARGUMENT);
     CHECK_EQ(frame_alloc(fa, 1, 0, &phys), KSTATUS_INVALID_ARGUMENT);
     CHECK_EQ(frame_alloc(fa, 1, PAGE_SIZE / 2, &phys), KSTATUS_INVALID_ARGUMENT);
@@ -203,7 +203,7 @@ static void test_free_rejects_bad_ranges(void) {
     uint64_t run;
     CHECK_EQ(frame_alloc(fa, 99, PAGE_SIZE, &run), KSTATUS_SUCCESS);
 
-    CHECK_EQ(frame_free(NULL, run, 1), KSTATUS_INVALID_ARGUMENT);
+    CHECK_EQ(frame_free(nullptr, run, 1), KSTATUS_INVALID_ARGUMENT);
     CHECK_EQ(frame_free(fa, run, 0), KSTATUS_INVALID_ARGUMENT);
     CHECK_EQ(frame_free(fa, run + 1, 1), KSTATUS_INVALID_ARGUMENT);
     CHECK_EQ(frame_free(fa, BASE, 1), KSTATUS_INVALID_ARGUMENT);              // the bitmap

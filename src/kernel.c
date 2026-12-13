@@ -1,12 +1,21 @@
+#include <stdbool.h>
 #include <stddef.h>
 #include "kernel.h"
+#include "arch/cpuid.h"
 #include "arch/exception.h"
 #include "arch/idt.h"
+#include "arch/mmu.h"
 #include "mm/hhdm.h"
+#include "mm/heap.h"
+#include "mm/pagetable.h"
 #include "mm/pmm.h"
 #include "serial.h"
 
 static uint64_t bss_probe[512];
+
+static kstatus_t init_pagetables(boot_info_t *boot_info);
+static kstatus_t pagetable_self_test(void);
+static kstatus_t init_heap(void);
 
 static gdt_t gdt __attribute((aligned(16))) = {
     .seg = {
@@ -23,6 +32,14 @@ static uint8_t ist_df [IST_STACK_SIZE] __attribute__((aligned(4096)));
 static uint8_t ist_nmi[IST_STACK_SIZE] __attribute__((aligned(4096)));
 static uint8_t ist_mc [IST_STACK_SIZE] __attribute__((aligned(4096)));
 
+// The VMM's own page tables and heap, which stay for the life of the kernel.
+static pagetable_t vmm_pt;
+static heap_t vmm_heap;
+
+// How much of the VMM pool the heap takes. Page-aligned, and a multiple of the
+// frame size so pmm() can hand it out in one piece.
+#define VMM_HEAP_SIZE (4ull << 20) // 0x400000
+
 _Static_assert(sizeof(tss64_t)                  == 104, "TSS size");
 _Static_assert(sizeof(tss_desc_t)               == 16, "TSS descriptor size");
 _Static_assert(offsetof(tss64_t, ist)           == 0x24, "IST1 offset in TSS");
@@ -30,6 +47,7 @@ _Static_assert(offsetof(tss64_t, iomap_base)    == 0x66, "I/O map base offset in
 _Static_assert(offsetof(gdt_t, seg[1])          == GDT_KERNEL_CODE_SELECTOR, "code selector");
 _Static_assert(offsetof(gdt_t, seg[2])          == GDT_KERNEL_DATA_SELECTOR, "data selector");
 _Static_assert(offsetof(gdt_t, tss)             == GDT_TSS_SELECTOR, "TSS selector");
+_Static_assert(VMM_HEAP_SIZE % PAGE_SIZE_2M == 0, "VMM heap size must be page-aligned");
 
 kstatus_t kernel_init(boot_info_t *boot_info, uint64_t rsp, uint64_t cr3) {
     if (boot_info->magic != BOOT_INFO_MAGIC || boot_info->version != BOOT_INFO_VERSION
@@ -121,6 +139,167 @@ kstatus_t kernel_init(boot_info_t *boot_info, uint64_t rsp, uint64_t cr3) {
         return status;
     }
 
+    status = init_pagetables(boot_info);
+    if (kstatus_failed(status)) {
+        return status;
+    }
+
+    status = init_heap();
+    if (kstatus_failed(status)) {
+        return status;
+    }
+
+    return KSTATUS_SUCCESS;
+}
+
+// One page of the VMM pool for a page table. pmm() zeroes it, and the page is
+// reachable through the HHDM before anything maps it.
+static kstatus_t vmm_pt_alloc(uint64_t *phys_out) {
+    return pmm_alloc(1, PAGE_SIZE, phys_out);
+}
+
+static uint64_t vmm_max_page_size(void) {
+    if (cpuid(CPUID_LEAF_EXT_MAX, 0).eax >= CPUID_LEAF_EXT_FEATURES
+        && (cpuid(CPUID_LEAF_EXT_FEATURES, 0).edx & CPUID_EXT_FEATURES_EDX_PAGE1GB)) {
+        return PAGE_SIZE_1G;
+    }
+    return PAGE_SIZE_2M;
+}
+
+static kstatus_t init_pagetables(boot_info_t *boot_info) {
+    uint64_t max_page_size = vmm_max_page_size();
+    kstatus_t status = pagetable_new(&vmm_pt, vmm_pt_alloc, phys_to_virt, max_page_size);
+    if (kstatus_failed(status)) {
+        return status;
+    }
+
+    uint64_t span;
+    status = hhdm_span(phys_to_virt(boot_info->mem_map), boot_info->mem_map_cnt, &boot_info->framebuffer, &span);
+    if (kstatus_failed(status)) {
+        return status;
+    }
+    status = pagetable_map(&vmm_pt, hhdm_offset, 0, span, PTE_WRITE);
+    if (kstatus_failed(status)) {
+        return status;
+    }
+
+    status = pagetable_map(&vmm_pt, boot_info->kernel_virt_base, boot_info->kernel_phys_base,
+                           boot_info->kernel_size, PTE_WRITE);
+    if (kstatus_failed(status)) {
+        return status;
+    }
+
+    kv("[pt] pml4 phys       ", vmm_pt.root_phys);
+    kv("[pt] largest page    ", max_page_size);
+    kv("[pt] hhdm span       ", span);
+
+    // Install the tables before the self-test: the test writes through an
+    // address only these tables know, and from here on the kernel runs on them.
+    kv("[pt] loading cr3     ", vmm_pt.root_phys);
+    write_cr3(vmm_pt.root_phys);
+    puts("[pt] page tables installed.\n");
+
+    status = pagetable_self_test();
+    if (kstatus_failed(status)) {
+        return status;
+    }
+
+    return KSTATUS_SUCCESS;
+}
+
+// Virtual address of a page nobody else maps, used only by the self-test
+// below. It is in the lower half, which holds nothing once the loader's identity
+// map is gone.
+#define SCRATCH_VIRT 0x0000008000000000ull
+
+// Maps one frame on the live tables, writes through it, and checks that the
+// CPU and the page table agree it is the frame pmm() handed out. Then unmaps
+// it, gives the frame back, and checks the tree no longer resolves the page.
+static kstatus_t pagetable_self_test(void) {
+    uint64_t frame_phys;
+    kstatus_t status = pmm_alloc(1, PAGE_SIZE, &frame_phys);
+    if (kstatus_failed(status)) {
+        return status;
+    }
+
+    status = pagetable_map(&vmm_pt, SCRATCH_VIRT, frame_phys, PAGE_SIZE, PTE_WRITE);
+    if (kstatus_failed(status)) {
+        pmm_free(frame_phys, 1);
+        return status;
+    }
+
+    volatile uint64_t *scratch = (volatile uint64_t *)SCRATCH_VIRT;
+    scratch[0] = 0xDEADBEEFCAFEBABEull;
+    scratch[1] = 0x0123456789ABCDEFull;
+
+    uint64_t translated_phys, size;
+    status = pagetable_translate(&vmm_pt, SCRATCH_VIRT + 8, &translated_phys, &size);
+    bool ok = kstatus_succeeded(status) && translated_phys == frame_phys + 8 && size == PAGE_SIZE
+              && scratch[0] == 0xDEADBEEFCAFEBABEull && scratch[1] == 0x0123456789ABCDEFull
+              && ((volatile uint64_t *)phys_to_virt(frame_phys))[0] == 0xDEADBEEFCAFEBABEull;
+
+    status = pagetable_unmap(&vmm_pt, SCRATCH_VIRT, PAGE_SIZE);
+    if (kstatus_failed(status)) {
+        puts("[pt] ERROR: Page table self-test could not unmap its page.\n");
+        return status; // the frame is still mapped, so it stays out of the pool
+    }
+
+    // The accesses above left the translation in the TLB, needs flushing.
+    invlpg((const void *)SCRATCH_VIRT);
+    pmm_free(frame_phys, 1);
+
+    ok = ok && pagetable_translate(&vmm_pt, SCRATCH_VIRT, &translated_phys, &size) == KSTATUS_NOT_FOUND;
+    if (!ok) {
+        puts("[pt] ERROR: Page table self-test failed.\n");
+        return KSTATUS_FAILURE;
+    }
+
+    puts("[pt] page table self-test passed.\n");
+    return KSTATUS_SUCCESS;
+}
+
+static kstatus_t init_heap(void) {
+    uint64_t heap_phys;
+    kstatus_t status = pmm_alloc(VMM_HEAP_SIZE / PAGE_SIZE, PAGE_SIZE, &heap_phys);
+    if (kstatus_failed(status)) {
+        return status;
+    }
+
+    status = heap_init(&vmm_heap, phys_to_virt(heap_phys), VMM_HEAP_SIZE);
+    if (kstatus_failed(status)) {
+        return status;
+    }
+
+    kv("[heap] base phys      ", heap_phys);
+    kv("[heap] free           ", heap_free_bytes(&vmm_heap));
+
+    // A few allocations and frees, checking the bookkeeping and that the pages
+    // are really usable through the HHDM.
+    void *blocks[8];
+    for (int i = 0; i < 8; i++) {
+        status = heap_alloc(&vmm_heap, 64 + i * 32, &blocks[i]);
+        if (kstatus_failed(status)) {
+            return status;
+        }
+        ((uint8_t *)blocks[i])[0] = (uint8_t)(i + 1);
+    }
+    for (int i = 0; i < 8; i++) {
+        if (((uint8_t *)blocks[i])[0] != (uint8_t)(i + 1)) {
+            puts("[heap] ERROR: Heap self-test failed.\n");
+            return KSTATUS_FAILURE;
+        }
+        status = heap_free(&vmm_heap, blocks[i]);
+        if (kstatus_failed(status)) {
+            return status;
+        }
+    }
+
+    if (heap_free_bytes(&vmm_heap) != VMM_HEAP_SIZE - HEAP_HEADER_SIZE) {
+        puts("[heap] ERROR: Heap did not give everything back.\n");
+        return KSTATUS_FAILURE;
+    }
+
+    puts("[heap] self-test passed.\n");
     return KSTATUS_SUCCESS;
 }
 

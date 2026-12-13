@@ -50,6 +50,8 @@ add_executable(kernel
   src/mm/hhdm.c
   src/mm/frame_alloc.c
   src/mm/pmm.c
+  src/mm/pagetable.c
+  src/mm/heap.c
   src/arch/idt.c
   src/arch/exception.c
   src/arch/exception_entry.asm

@@ -11,7 +11,7 @@ Higher-half ELF microkernel, no VMX code reached yet.
 ## TODO
 - [x] IDT for #DF and, consequentially, triple fault handling
 - [ ] GOP framebuffer console (optional)
-- [ ] Memory pipeline (phys mem alloc, virt mem, kernel heap, etc.)
+- [x] Memory pipeline (phys mem alloc, VMM page tables, kernel heap)
 - [ ] CPUID feature detection (for `VMX`)
 - [ ] ACPI
 - [ ] VMX module (`CR4.VMXE`, `VMXON`, `VMEXIT`, etc.)

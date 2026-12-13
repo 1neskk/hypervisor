@@ -37,3 +37,6 @@ endfunction()
 
 add_host_test(test_idt test_idt.c ${KERNEL_SRC}/arch/idt.c)
 add_host_test(test_frame_alloc test_frame_alloc.c ${KERNEL_SRC}/mm/frame_alloc.c)
+add_host_test(test_hhdm test_hhdm.c ${KERNEL_SRC}/mm/hhdm.c)
+add_host_test(test_pagetable test_pagetable.c ${KERNEL_SRC}/mm/pagetable.c)
+add_host_test(test_heap test_heap.c ${KERNEL_SRC}/mm/heap.c)

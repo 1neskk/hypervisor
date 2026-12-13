@@ -2,6 +2,7 @@
 #define MM_HHDM_H
 
 #include <stdint.h>
+#include "boot_info.h"
 #include "status.h"
 
 extern uint64_t hhdm_offset;
@@ -15,5 +16,8 @@ static inline void *phys_to_virt(uint64_t phys) {
 static inline uint64_t virt_to_phys(const void *virt) {
     return (uint64_t)virt - hhdm_offset;
 }
+
+kstatus_t hhdm_span(const boot_mem_region_t *map, uint64_t count, const boot_framebuffer_t *framebuffer,
+                    uint64_t *span_out);
 
 #endif // MM_HHDM_H
