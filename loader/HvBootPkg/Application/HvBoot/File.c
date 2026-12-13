@@ -80,7 +80,7 @@ EFI_STATUS LoadKernelFile(
         goto Close;
     }
 
-    DEBUG ((DEBUG_INFO, "[+] Read %s (%Lu bytes).\n", Path, FileSize));
+    LogPrint (DEBUG_INFO, "Read %s (%Lu bytes).\n", Path, FileSize);
 
     *Buffer = Data;
     *Size = ReadSize;

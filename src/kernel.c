@@ -5,6 +5,7 @@
 #include "arch/exception.h"
 #include "arch/idt.h"
 #include "arch/mmu.h"
+#include "log/hvlog.h"
 #include "mm/hhdm.h"
 #include "mm/heap.h"
 #include "mm/pagetable.h"
@@ -60,6 +61,12 @@ kstatus_t kernel_init(boot_info_t *boot_info, uint64_t rsp, uint64_t cr3) {
         return status;
     }
 
+    // Not fatal: without the ring, output still goes to serial.
+    if (boot_info->log_phys
+        && kstatus_failed(hvlog_attach(phys_to_virt(boot_info->log_phys), boot_info->log_size))) {
+        puts("[kernel] WARNING: boot_info names a log ring, but it is not valid.\n");
+    }
+
     kv("[kernel] boot_info    ", (uint64_t)boot_info);
     kv("[kernel] rsp          ", rsp);
     kv("[kernel] cr3          ", cr3);
@@ -72,6 +79,7 @@ kstatus_t kernel_init(boot_info_t *boot_info, uint64_t rsp, uint64_t cr3) {
     kv("[kernel] fb base      ", boot_info->framebuffer.base);
     kv("[kernel] fb res       ", ((uint64_t)boot_info->framebuffer.width) << 32 | boot_info->framebuffer.height);
     kv("[kernel] fb pitch/bpp ", ((uint64_t)boot_info->framebuffer.pitch) << 32 | boot_info->framebuffer.bpp);
+    kv("[kernel] log ring     ", hvlog_attached() ? boot_info->log_phys : 0);
 
     for (int32_t i = 0; i < 512; i++) {
         if (bss_probe[i]) {

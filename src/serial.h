@@ -2,6 +2,7 @@
 #define SERIAL_H
 
 #include <stdint.h>
+#include "log/hvlog.h"
 
 #define COM1 0x3F8
 
@@ -61,6 +62,7 @@ static inline void uart_init(void) {
 }
 
 static inline void putc(char c) {
+    hvlog_putc(c);
     while (!(inb(COM1 + UART_LSR) & UART_LSR_THRE)) __builtin_ia32_pause();
     outb(COM1 + UART_THR, c);
 }

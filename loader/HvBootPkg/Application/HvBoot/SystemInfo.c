@@ -70,16 +70,16 @@ EFI_STATUS CollectFramebuffer(
     Framebuffer->Height = Info->VerticalResolution;
     Framebuffer->Pitch  = Info->PixelsPerScanLine * (Framebuffer->Bpp / 8);
 
-    DEBUG ((
+    LogPrint (
         DEBUG_INFO,
-        "[+] Framebuffer %Lx (%Lu bytes), %ux%u, pitch %u, %u bpp.\n",
+        "Framebuffer %Lx (%Lu bytes), %ux%u, pitch %u, %u bpp.\n",
         Framebuffer->Base,
         Framebuffer->Size,
         Framebuffer->Width,
         Framebuffer->Height,
         Framebuffer->Pitch,
         Framebuffer->Bpp
-    ));
+    );
 
     return EFI_SUCCESS;
 }
@@ -94,15 +94,15 @@ UINT64 FindRsdp(
     VOID  *Rsdp;
 
     if (!EFI_ERROR (EfiGetSystemConfigurationTable (&gEfiAcpi20TableGuid, &Rsdp)) && Rsdp != NULL) {
-        DEBUG ((DEBUG_INFO, "[+] ACPI 2.0 RSDP at %p.\n", Rsdp));
+        LogPrint (DEBUG_INFO, "ACPI 2.0 RSDP at %p.\n", Rsdp);
         return (UINT64)(UINTN)Rsdp;
     }
 
     if (!EFI_ERROR (EfiGetSystemConfigurationTable (&gEfiAcpi10TableGuid, &Rsdp)) && Rsdp != NULL) {
-        DEBUG ((DEBUG_INFO, "[+] ACPI 1.0 RSDP at %p.\n", Rsdp));
+        LogPrint (DEBUG_INFO, "ACPI 1.0 RSDP at %p.\n", Rsdp);
         return (UINT64)(UINTN)Rsdp;
     }
 
-    DEBUG ((DEBUG_WARN, "[-] No ACPI RSDP found.\n"));
+    LogPrint (DEBUG_WARN, "No ACPI RSDP found.\n");
     return 0;
 }

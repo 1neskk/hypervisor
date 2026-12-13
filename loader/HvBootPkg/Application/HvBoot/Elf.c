@@ -1,7 +1,6 @@
 #include <Uefi.h>
 #include <Library/BaseMemoryLib.h>
 #include <Library/DebugLib.h>
-#include <Library/UefiBootServicesTableLib.h>
 
 #include "HvBoot.h"
 #include "Elf64.h"
@@ -39,24 +38,24 @@ EFI_STATUS ElfValidate(
 
     if (Ehdr->e_ident[0] != ELFMAG0 || Ehdr->e_ident[1] != ELFMAG1 ||
         Ehdr->e_ident[2] != ELFMAG2 || Ehdr->e_ident[3] != ELFMAG3) {
-        DEBUG ((DEBUG_ERROR, "[-] Bad ELF magic.\n"));
+        LogPrint (DEBUG_ERROR, "Bad ELF magic.\n");
         return EFI_LOAD_ERROR;
     }
 
     if (Ehdr->e_ident[EI_CLASS] != ELFCLASS64 || Ehdr->e_ident[EI_DATA] != ELFDATA2LSB ||
         Ehdr->e_ident[EI_VERSION] != EV_CURRENT) {
-        DEBUG ((DEBUG_ERROR, "[-] Not a little-endian ELF64 file.\n"));
+        LogPrint (DEBUG_ERROR, "Not a little-endian ELF64 file.\n");
         return EFI_UNSUPPORTED;
     }
 
     if (Ehdr->e_type != ET_EXEC || Ehdr->e_machine != EM_X86_64) {
-        DEBUG ((DEBUG_ERROR, "[-] Not an x86_64 ET_EXEC (type %u, machine %u).\n", Ehdr->e_type, Ehdr->e_machine));
+        LogPrint (DEBUG_ERROR, "Not an x86_64 ET_EXEC (type %u, machine %u).\n", Ehdr->e_type, Ehdr->e_machine);
         return EFI_UNSUPPORTED;
     }
 
     if (Ehdr->e_phentsize != sizeof (ELF64_PHDR) || Ehdr->e_phnum == 0 ||
         Ehdr->e_phoff > Size || (UINT64)Ehdr->e_phnum * sizeof (ELF64_PHDR) > Size - Ehdr->e_phoff) {
-        DEBUG ((DEBUG_ERROR, "[-] Bad program header table.\n"));
+        LogPrint (DEBUG_ERROR, "Bad program header table.\n");
         return EFI_LOAD_ERROR;
     }
 
@@ -71,12 +70,12 @@ EFI_STATUS ElfValidate(
 
         if (Phdr->p_filesz > Phdr->p_memsz ||
             Phdr->p_offset > Size || Phdr->p_filesz > Size - Phdr->p_offset) {
-            DEBUG ((DEBUG_ERROR, "[-] Segment %u lies outside the file.\n", (UINT32)Index));
+            LogPrint (DEBUG_ERROR, "Segment %u lies outside the file.\n", (UINT32)Index);
             return EFI_LOAD_ERROR;
         }
 
         if (Phdr->p_vaddr < KERNEL_VIRT_MIN || Phdr->p_memsz > (MAX_UINT64 - Phdr->p_vaddr)) {
-            DEBUG ((DEBUG_ERROR, "[-] Segment %u at %Lx is not in the kernel range.\n", (UINT32)Index, Phdr->p_vaddr));
+            LogPrint (DEBUG_ERROR, "Segment %u at %Lx is not in the kernel range.\n", (UINT32)Index, Phdr->p_vaddr);
             return EFI_UNSUPPORTED;
         }
 
@@ -88,7 +87,7 @@ EFI_STATUS ElfValidate(
     }
 
     if (LoadCount == 0 || !EntryFound) {
-        DEBUG ((DEBUG_ERROR, "[-] No loadable segment contains the entry point %Lx.\n", Ehdr->e_entry));
+        LogPrint (DEBUG_ERROR, "No loadable segment contains the entry point %Lx.\n", Ehdr->e_entry);
         return EFI_LOAD_ERROR;
     }
 
@@ -97,7 +96,8 @@ EFI_STATUS ElfValidate(
 
 /**
   Copies the PT_LOAD segments of a validated image into one physically
-  contiguous HVBOOT_MEM_KERNEL block, zeroing the .bss parts.
+  contiguous block (BootMemKernel in the kernel's memory map), zeroing
+  the .bss parts.
 **/
 EFI_STATUS ElfLoad(
     IN  CONST VOID     *Image,
@@ -136,7 +136,7 @@ EFI_STATUS ElfLoad(
 
     Pages = EFI_SIZE_TO_PAGES (VirtHigh - VirtLow);
 
-    Status = gBS->AllocatePages (AllocateAnyPages, HVBOOT_MEM_KERNEL, Pages, &PhysBase);
+    Status = BlockAllocate (BootMemKernel, AllocateAnyPages, Pages, &PhysBase);
     if (EFI_ERROR (Status)) {
         return Status;
     }
@@ -155,14 +155,14 @@ EFI_STATUS ElfLoad(
             (UINTN)Phdr->p_filesz
         );
 
-        DEBUG ((
+        LogPrint (
             DEBUG_INFO,
-            "[+] PT_LOAD %Lx..%Lx (file %Lx bytes) -> phys %Lx\n",
+            "PT_LOAD %Lx..%Lx (file %Lx bytes) -> phys %Lx\n",
             Phdr->p_vaddr,
             Phdr->p_vaddr + Phdr->p_memsz,
             Phdr->p_filesz,
             PhysBase + (Phdr->p_vaddr - VirtLow)
-        ));
+        );
     }
 
     Kernel->Entry = Ehdr->e_entry;
@@ -170,14 +170,14 @@ EFI_STATUS ElfLoad(
     Kernel->VirtBase = VirtLow;
     Kernel->Size = EFI_PAGES_TO_SIZE (Pages);
 
-    DEBUG ((
+    LogPrint (
         DEBUG_INFO,
-        "[+] Kernel loaded: virt %Lx, phys %Lx, %Lu bytes, entry %Lx.\n",
+        "Kernel loaded: virt %Lx, phys %Lx, %Lu bytes, entry %Lx.\n",
         Kernel->VirtBase,
         Kernel->PhysBase,
         Kernel->Size,
         Kernel->Entry
-    ));
+    );
 
     return EFI_SUCCESS;
 }

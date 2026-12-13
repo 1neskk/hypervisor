@@ -20,6 +20,9 @@
       dereference it.
     - [VmmPoolPhys, VmmPoolPhys + VmmPoolSize) is the only memory the kernel
       allocates from. The memory map lists it as BootMemVmmPool.
+    - [LogPhys, LogPhys + LogSize) is the log ring (HvLog.h), already
+      initialized; the kernel attaches to it and keeps appending. LogPhys is
+      0 if the loader could not reserve it. The map lists it as BootMemLog.
 
   Kernel build requirements: ET_EXEC, EM_X86_64, linked at or above
   0xFFFFFFFF80000000 (-mcmodel=kernel), no relocations.
@@ -35,7 +38,7 @@ typedef uint32_t  UINT32;
 #endif
 
 #define BOOT_INFO_MAGIC    0x4F464E49544F4F42ULL  // "BOOTINFO"
-#define BOOT_INFO_VERSION  2
+#define BOOT_INFO_VERSION  3
 
 typedef enum {
   BootMemUsable,
@@ -48,7 +51,8 @@ typedef enum {
   BootMemPageTables,              // the page tables CR3 points to at entry
   BootMemBootData,                // BOOT_INFO, this memory map and the initial stack
   BootMemRuntimeServices,         // UEFI runtime services code/data
-  BootMemVmmPool                  // the VMM's memory pool
+  BootMemVmmPool,                 // the VMM's memory pool
+  BootMemLog                      // the debug log ring (HvLog.h)
 } BOOT_MEMORY_TYPE;
 
 typedef struct {
@@ -91,11 +95,15 @@ typedef struct {
 
   UINT64              VmmPoolPhys; // physical, page aligned, contiguous
   UINT64              VmmPoolSize; // bytes, page aligned
+
+  UINT64              LogPhys;    // physical, 0 if there is no log ring
+  UINT64              LogSize;    // bytes, header page included
 } BOOT_INFO;
 
 _Static_assert (sizeof (BOOT_MEMORY_REGION) == 24, "BOOT_MEMORY_REGION layout changed");
 _Static_assert (sizeof (BOOT_FRAMEBUFFER) == 48, "BOOT_FRAMEBUFFER layout changed");
-_Static_assert (sizeof (BOOT_INFO) == 136, "BOOT_INFO layout changed");
+_Static_assert (sizeof (BOOT_INFO) == 152, "BOOT_INFO layout changed");
 _Static_assert (BootMemVmmPool == 10, "BOOT_MEMORY_TYPE values changed");
+_Static_assert (BootMemLog == 11, "BOOT_MEMORY_TYPE values changed");
 
 #endif // HVBOOT_BOOT_INFO_H_

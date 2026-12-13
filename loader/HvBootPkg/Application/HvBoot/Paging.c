@@ -2,14 +2,23 @@
 #include <Library/BaseLib.h>
 #include <Library/BaseMemoryLib.h>
 #include <Library/DebugLib.h>
-#include <Library/UefiBootServicesTableLib.h>
 
 #include "HvBoot.h"
 
+//
+// Page-table entry bits, 4-level paging (SDM Vol. 3A, "Linear-Address
+// Translation with 4-Level Paging and 5-Level Paging"). PTE_LARGE is PS:
+// a 1 GiB page in a PDPTE, a 2 MiB page in a PDE.
+//
 #define PTE_PRESENT    BIT0
 #define PTE_WRITABLE   BIT1
 #define PTE_LARGE      BIT7
 #define PTE_ADDR_MASK  0x000FFFFFFFFFF000ULL
+
+#define PAGE_TABLE_CHUNK_PAGES  64
+
+STATIC EFI_PHYSICAL_ADDRESS  mChunkNext;
+STATIC UINTN                 mChunkLeft;   // pages
 
 STATIC EFI_STATUS AllocateTable(
     OUT UINT64  **Table
@@ -18,10 +27,18 @@ STATIC EFI_STATUS AllocateTable(
     EFI_STATUS            Status;
     EFI_PHYSICAL_ADDRESS  Address;
 
-    Status = gBS->AllocatePages (AllocateAnyPages, HVBOOT_MEM_PAGE_TABLES, 1, &Address);
-    if (EFI_ERROR (Status)) {
-        return Status;
+    if (mChunkLeft == 0) {
+        Status = BlockAllocate (BootMemPageTables, AllocateAnyPages, PAGE_TABLE_CHUNK_PAGES, &mChunkNext);
+        if (EFI_ERROR (Status)) {
+            return Status;
+        }
+
+        mChunkLeft = PAGE_TABLE_CHUNK_PAGES;
     }
+
+    Address = mChunkNext;
+    mChunkNext += EFI_PAGE_SIZE;
+    mChunkLeft--;
 
     ZeroMem ((VOID *)(UINTN)Address, EFI_PAGE_SIZE);
     *Table = (UINT64 *)(UINTN)Address;
@@ -147,22 +164,22 @@ EFI_STATUS BuildKernelPageTables(
 
     Status = PageMap (*Pml4, 0, 0, MaxPhys, TRUE);
     if (EFI_ERROR (Status)) {
-        DEBUG ((DEBUG_ERROR, "[-] Identity map failed: %r\n", Status));
+        LogPrint (DEBUG_ERROR, "Identity map failed: %r\n", Status);
         return Status;
     }
 
     Status = PageMap (*Pml4, HHDM_BASE, 0, MaxPhys, TRUE);
     if (EFI_ERROR (Status)) {
-        DEBUG ((DEBUG_ERROR, "[-] HHDM map failed: %r\n", Status));
+        LogPrint (DEBUG_ERROR, "HHDM map failed: %r\n", Status);
         return Status;
     }
 
     Status = PageMap (*Pml4, Kernel->VirtBase, Kernel->PhysBase, Kernel->Size, FALSE);
     if (EFI_ERROR (Status)) {
-        DEBUG ((DEBUG_ERROR, "[-] Kernel map failed: %r\n", Status));
+        LogPrint (DEBUG_ERROR, "Kernel map failed: %r\n", Status);
         return Status;
     }
 
-    DEBUG ((DEBUG_INFO, "[+] Page tables at %p (identity + HHDM up to %Lx).\n", *Pml4, MaxPhys));
+    LogPrint (DEBUG_INFO, "Page tables at %p (identity + HHDM up to %Lx).\n", *Pml4, MaxPhys);
     return EFI_SUCCESS;
 }

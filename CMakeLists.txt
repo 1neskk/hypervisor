@@ -47,6 +47,7 @@ add_executable(kernel
   src/kernel.c
   src/mem.c
   src/panic.c
+  src/log/hvlog.c
   src/mm/hhdm.c
   src/mm/frame_alloc.c
   src/mm/pmm.c
@@ -109,6 +110,6 @@ target_compile_options(kernel PRIVATE
   >
 )
 
-set_source_files_properties(src/sanitizers/kasan.c src/sanitizers/ubsan.c
+set_source_files_properties(src/sanitizers/kasan.c src/sanitizers/ubsan.c src/log/hvlog.c
   PROPERTIES COMPILE_OPTIONS -fno-sanitize=all
 )

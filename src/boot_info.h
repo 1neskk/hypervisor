@@ -4,7 +4,7 @@
 #include <stdint.h>
 
 #define BOOT_INFO_MAGIC 0x4F464E49544F4F42ULL // BOOTINFO
-#define BOOT_INFO_VERSION 2
+#define BOOT_INFO_VERSION 3
 
 typedef enum {
     boot_mem_type_usable,
@@ -17,7 +17,8 @@ typedef enum {
     boot_mem_type_page_table,
     boot_mem_type_boot_data,
     boot_mem_type_runtime_services,
-    boot_mem_type_vmm_pool
+    boot_mem_type_vmm_pool,
+    boot_mem_type_log
 } boot_mem_type_t;
 
 typedef struct {
@@ -60,6 +61,9 @@ typedef struct {
 
     uint64_t vmm_pool_phys;
     uint64_t vmm_pool_size;
+
+    uint64_t log_phys;      // Physical address of the log ring, 0 if none
+    uint64_t log_size;      // bytes, header page included
 } boot_info_t;
 
 // The loader builds these structures from its own copy of the layout
@@ -67,13 +71,15 @@ typedef struct {
 // any drift between the two breaks the build instead of the boot.
 _Static_assert(sizeof(boot_mem_region_t)            == 24, "boot_mem_region_t size");
 _Static_assert(sizeof(boot_framebuffer_t)           == 48, "boot_framebuffer_t size");
-_Static_assert(sizeof(boot_info_t)                  == 136, "boot_info_t size");
+_Static_assert(sizeof(boot_info_t)                  == 152, "boot_info_t size");
 _Static_assert(offsetof(boot_mem_region_t, type)    == 16, "boot_mem_region_t type offset");
 _Static_assert(boot_mem_type_vmm_pool               == 10, "boot_mem_type_t values match BOOT_MEMORY_TYPE");
+_Static_assert(boot_mem_type_log                    == 11, "boot_mem_type_t values match BOOT_MEMORY_TYPE");
 _Static_assert(offsetof(boot_info_t, hhdm_offset)   == 16, "boot_info_t hhdm_offset offset");
 _Static_assert(offsetof(boot_info_t, mem_map)       == 48, "boot_info_t mem_map offset");
 _Static_assert(offsetof(boot_info_t, framebuffer)   == 64, "boot_info_t framebuffer offset");
 _Static_assert(offsetof(boot_info_t, rsdp)          == 112, "boot_info_t rsdp offset");
 _Static_assert(offsetof(boot_info_t, vmm_pool_phys) == 120, "boot_info_t vmm_pool_phys offset");
+_Static_assert(offsetof(boot_info_t, log_phys)      == 136, "boot_info_t log_phys offset");
 
 #endif // BOOT_INFO_H

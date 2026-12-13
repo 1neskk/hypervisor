@@ -9,6 +9,7 @@
 #include <Uefi.h>
 
 #include <BootInfo.h>
+#include <HvLog.h>
 
 //
 // Kernel image location, on the volume the bootloader was started from.
@@ -16,22 +17,49 @@
 #define KERNEL_PATH  L"\\kernel.elf"
 
 //
-// OS-defined memory types (0x80000000..0xFFFFFFFF), so the final memory map
-// tells the kernel which pages the bootloader handed over.
+// The UEFI memory type of every block hvboot hands to the kernel. Memory.c
+// records each block, and BOOT_INFO's memory map gives each one its own
+// type by address (BlockAllocate(), TranslateMemoryMap()).
 //
-#define HVBOOT_MEM_KERNEL       ((EFI_MEMORY_TYPE)0x80000001)
-#define HVBOOT_MEM_PAGE_TABLES  ((EFI_MEMORY_TYPE)0x80000002)
-#define HVBOOT_MEM_BOOT_DATA    ((EFI_MEMORY_TYPE)0x80000003)
-#define HVBOOT_MEM_VMM_POOL     ((EFI_MEMORY_TYPE)0x80000004)
+// UEFI reserves 0x80000000..0xFFFFFFFF for OS loaders' own types (UEFI 2.10,
+// "EFI_BOOT_SERVICES.AllocatePages()"), but firmware can't be trusted with
+// them. In ExitBootServices(), EDK2's DXE core reads a per-type table with
+// each map entry's type as the index, behind `Type < EfiMaxMemoryType`
+// (MdeModulePkg/Core/Dxe/Mem/Page.c, CoreTerminateMemoryMap()). Under the
+// Microsoft ABI an enum is a signed int, so built that way the check lets
+// 0x80000000 and up through as negative numbers, and the read faults far
+// below the table.
+//
+// Reserved memory is also the type no OS ever uses (UEFI 2.10, "Memory Type
+// Usage after ExitBootServices()"), which the VMM's memory needs once the
+// firmware keeps running and boots Windows (milestone M3).
+//
+#define HVBOOT_MEM_TYPE  EfiReservedMemoryType
 
 //
-// Memory the kernel allocates everything from (BOOT_INFO.VmmPoolPhys). Today
-// the loader exits boot services, so the type only labels the pool in the
-// map. Once the firmware keeps running and boots Windows (milestone M3), the
-// pool must be EfiReservedMemoryType so that no OS ever uses it, and
-// BOOT_INFO stays the only place that says where it is.
+// Most separate blocks hvboot can hand over. A block that touches one of the
+// same type joins it, and page tables come in chunks (Paging.c), so only a
+// handful are used: the ring, the kernel, the VMM pool, BOOT_INFO, the stack
+// and the page-table chunks.
+//
+#define HVBOOT_MAX_BLOCKS  64
+
+//
+// Memory the kernel allocates everything from (BOOT_INFO.VmmPoolPhys). It is
+// HVBOOT_MEM_TYPE like every block, so once the firmware boots Windows (M3)
+// no OS uses it, and BOOT_INFO stays the only place that says where it is.
 //
 #define VMM_POOL_SIZE       SIZE_64MB
+
+//
+// Debug log ring (HvLog.h, BOOT_INFO.LogPhys). A fixed physical address lets
+// a reader on another machine find it without being told; 8 GiB is RAM on
+// the target and the firmware leaves it alone. If it is taken, the ring goes
+// anywhere and the address is printed on screen.
+//
+#define HVLOG_PREFERRED_PHYS  SIZE_8GB
+#define HVLOG_DATA_SIZE       SIZE_1MB
+#define HVLOG_TOTAL_SIZE      (HVLOG_DATA_OFFSET + HVLOG_DATA_SIZE)
 
 //
 // Virtual layout.
@@ -48,6 +76,12 @@ typedef struct {
     UINT64                  VirtBase;
     UINT64                  Size;           // bytes, page aligned
 } LOADED_KERNEL;
+
+typedef struct {
+    EFI_PHYSICAL_ADDRESS    Base;
+    UINT64                  Length;         // bytes, page aligned
+    BOOT_MEMORY_TYPE        Type;           // what BOOT_INFO's memory map calls it
+} HVBOOT_BLOCK;
 
 typedef struct {
     BOOT_INFO               *BootInfo;      // BootInfo, then Regions, in one allocation
@@ -80,6 +114,20 @@ EFI_STATUS ElfLoad(
     IN  CONST VOID     *Image,
     IN  UINTN          Size,
     OUT LOADED_KERNEL  *Kernel
+);
+
+//
+// Memory.c
+//
+EFI_STATUS BlockAllocate(
+    IN     BOOT_MEMORY_TYPE      Type,
+    IN     EFI_ALLOCATE_TYPE     AllocateType,
+    IN     UINTN                 Pages,
+    IN OUT EFI_PHYSICAL_ADDRESS  *Address
+);
+
+CONST HVBOOT_BLOCK *BlockList(
+    OUT UINTN  *Count
 );
 
 //
@@ -137,7 +185,26 @@ EFI_STATUS ExitAndJump(
     IN UINT64                  *Pml4,
     IN CONST BOOT_FRAMEBUFFER  *Framebuffer,
     IN UINT64                  AcpiRsdp,
-    IN EFI_PHYSICAL_ADDRESS    VmmPool
+    IN EFI_PHYSICAL_ADDRESS    VmmPool,
+    IN EFI_PHYSICAL_ADDRESS    Log
+);
+
+//
+// Log.c
+//
+EFI_STATUS LogAllocate(
+    OUT EFI_PHYSICAL_ADDRESS  *Log,
+    OUT BOOLEAN               *Kept
+);
+
+VOID LogStopScreen(
+    VOID
+);
+
+VOID EFIAPI LogPrint(
+    IN UINTN        Level,
+    IN CONST CHAR8  *Format,
+    ...
 );
 
 //
