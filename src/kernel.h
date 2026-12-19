@@ -57,5 +57,4 @@ kstatus_t kernel_init(boot_info_t *boot_info, uint64_t rsp, uint64_t cr3);
 kstatus_t write_tss(tss_desc_t* tss_desc, uint64_t tss_addr);
 kstatus_t init_gdt(void);
 
-
 #endif // KERNEL_H

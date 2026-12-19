@@ -10,6 +10,7 @@
 #include "mm/heap.h"
 #include "mm/pagetable.h"
 #include "mm/pmm.h"
+#include "vmx/vmm.h"
 #include "serial.h"
 
 static uint64_t bss_probe[512];
@@ -153,6 +154,11 @@ kstatus_t kernel_init(boot_info_t *boot_info, uint64_t rsp, uint64_t cr3) {
     }
 
     status = init_heap();
+    if (kstatus_failed(status)) {
+        return status;
+    }
+
+    status = vmm_init();
     if (kstatus_failed(status)) {
         return status;
     }

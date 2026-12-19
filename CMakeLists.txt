@@ -58,6 +58,8 @@ add_executable(kernel
   src/arch/exception_entry.asm
   src/X64/global_descriptor_table.asm
   src/X64/long_mode.asm
+  src/vmx/caps.c
+  src/vmx/vmm.c
 )
 
 set_target_properties(kernel PROPERTIES
