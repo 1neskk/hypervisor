@@ -189,8 +189,8 @@ Apache-2.0. See [LICENSE](LICENSE).
 ## References
 
 - [Intel® SDM Vol. 3A](https://www.intel.com/content/dam/www/public/us/en/documents/manuals/64-ia-32-architectures-software-developer-vol-3a-part-1-manual.pdf)
-  and Vol. 3C: VMCS, VM entries and exits, EPT.
-- Intel Virtualization Technology for Directed I/O, Architecture Specification.
+  and [Vol. 3C: VMCS, VM entries and exits, EPT.](https://www.intel.com/content/dam/www/public/us/en/documents/manuals/64-ia-32-architectures-software-developer-vol-3c-part-3-manual.pdf)
+- [Intel Virtualization Technology for Directed I/O, Architecture Specification.](https://www.intel.com/content/www/us/en/content-details/919688/intel-virtualization-technology-for-directed-i-o-architecture-specification.html)
 - [OSDev wiki](https://wiki.osdev.org/).
 - [PC16550D UART datasheet](https://media.digikey.com/pdf/Data%20Sheets/Texas%20Instruments%20PDFs/PC16550D.pdf).
 - Reference code, read for technique: [MiniVisor](https://github.com/tandasat/MiniVisorPkg)
