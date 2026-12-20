@@ -4,8 +4,8 @@
 #include "acpi/acpi.h"
 #include "arch/cpuid.h"
 #include "arch/exception.h"
-#include "arch/idt.h"
 #include "arch/mmu.h"
+#include "arch/percpu.h"
 #include "log/hvlog.h"
 #include "mm/hhdm.h"
 #include "mm/heap.h"
@@ -19,21 +19,6 @@ static uint64_t bss_probe[512];
 static kstatus_t init_pagetables(boot_info_t *boot_info);
 static kstatus_t pagetable_self_test(void);
 static kstatus_t init_heap(void);
-
-static gdt_t gdt __attribute((aligned(16))) = {
-    .seg = {
-        {0},
-        {0x0000, 0x0000, 0x00, 0x9B, 0x20, 0x00}, // Code segment
-        {0x0000, 0x0000, 0x00, 0x93, 0x00, 0x00}, // Data segment
-    },
-};
-
-static tss64_t tss __attribute__((aligned(128)));
-
-#define IST_STACK_SIZE 0x4000
-static uint8_t ist_df [IST_STACK_SIZE] __attribute__((aligned(4096)));
-static uint8_t ist_nmi[IST_STACK_SIZE] __attribute__((aligned(4096)));
-static uint8_t ist_mc [IST_STACK_SIZE] __attribute__((aligned(4096)));
 
 // The VMM's own page tables and heap, which stay for the life of the kernel.
 static pagetable_t vmm_pt;
@@ -117,7 +102,7 @@ kstatus_t kernel_init(boot_info_t *boot_info, uint64_t rsp, uint64_t cr3) {
         puts("[kernel] Long mode enabled.\n");
     }
 
-    status = init_gdt();
+    status = percpu_init_boot();
     if (kstatus_failed(status)) {
         return status;
     }
@@ -150,6 +135,11 @@ kstatus_t kernel_init(boot_info_t *boot_info, uint64_t rsp, uint64_t cr3) {
     }
 
     status = acpi_init(boot_info->rsdp, &vmm_heap);
+    if (kstatus_failed(status)) {
+        return status;
+    }
+
+    status = percpu_init(acpi_platform(), &vmm_heap);
     if (kstatus_failed(status)) {
         return status;
     }
@@ -311,33 +301,6 @@ static kstatus_t init_heap(void) {
     }
 
     puts("[heap] self-test passed.\n");
-    return KSTATUS_SUCCESS;
-}
-
-kstatus_t init_gdt(void) {
-    __asm__ volatile("cli");
-    kstatus_t status;
-
-    // IST slots are 1-based in the IDT gate and 0-based in the TSS.
-    tss.ist[IST_DF  - 1] = (uint64_t)(ist_df  + IST_STACK_SIZE);
-    tss.ist[IST_NMI - 1] = (uint64_t)(ist_nmi + IST_STACK_SIZE);
-    tss.ist[IST_MC  - 1] = (uint64_t)(ist_mc  + IST_STACK_SIZE);
-    tss.iomap_base = sizeof(tss64_t);
-
-    status = write_tss(&gdt.tss, (uint64_t)&tss);
-    if (kstatus_failed(status)) {
-        puts("[kernel] ERROR: Failed to write TSS descriptor.\n");
-        return status;
-    }
-
-    gdt_ptr_t gdt_ptr = {
-        .limit = sizeof(gdt) - 1,
-        .base = (uint64_t)&gdt
-    };
-
-    reload_gdt(&gdt_ptr, GDT_KERNEL_CODE_SELECTOR, GDT_KERNEL_DATA_SELECTOR); // lgdt + reload CS/SS/DS/ES
-    load_tss(GDT_TSS_SELECTOR);                                               // ltr
-
     return KSTATUS_SUCCESS;
 }
 

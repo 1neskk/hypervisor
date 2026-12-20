@@ -8,6 +8,11 @@
 #define IA32_FEATURE_CONTROL_VMXON_IN_SMX      (1ull << 1)
 #define IA32_FEATURE_CONTROL_VMXON_OUTSIDE_SMX (1ull << 2)
 
+// The full 64-bit GS base, which a selector load into GS can't set (SDM Vol. 3A,
+// "Segment Loading Instructions in IA-32e Mode"). Every CPU that runs in 64-bit
+// mode has it. Index from SDM Vol. 4, "Model-Specific Registers (MSRs)".
+#define IA32_GS_BASE 0xC0000101u
+
 // Reads the model-specific register (RDMSR takes the index in ECX and returns
 // EDX:EAX). An index the processor doesn't implement raises #GP, so check the CPUID
 // bit that enumerates an MSR before reading it.

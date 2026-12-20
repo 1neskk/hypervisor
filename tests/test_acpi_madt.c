@@ -3,6 +3,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "acpi/madt.h"
+#include "acpi/tables.h"
 #include "test.h"
 
 // MADTs are built here one structure at a time. madt_parse() trusts the
@@ -91,8 +92,10 @@ static const acpi_madt_t *end(void) {
 #define MPS_LEVEL           0xC
 
 // The target's 20 threads, with the APIC IDs Linux reports on it: each P-core
-// at 8n and 8n + 1, the E-cores at 72, 74, 76 and 78. Listed first threads
-// first and second threads last, so MADT order is not APIC ID order.
+// at 8n and 8n + 1, the E-cores at 72, 74, 76 and 78. The real MADT lists them
+// in APIC ID order, siblings side by side (test_target_madt). This synthetic
+// one lists first threads first and second threads last on purpose: MADT
+// order is then not APIC ID order, so a parser that sorts fails.
 static const uint32_t desktop_ids[] = {
     0, 8, 16, 24, 32, 40, 48, 56, 72, 74, 76, 78, // first thread of every core
     1, 9, 17, 25, 33, 41, 49, 57,                 // second thread of every P-core
@@ -368,7 +371,52 @@ static void test_malformed(void) {
     CHECK_EQ(madt_parse(end(), &info, nullptr, 0, nullptr, 0), KSTATUS_MALFORMED);
 }
 
+// The target's MADT, dumped from /sys/firmware/acpi/tables/APIC on its Arch
+// install: AMI firmware, OEM "ALASKA", revision 5, 476 bytes.
+static const uint8_t target_madt[] = {
+#embed "fixtures/target-madt.bin"
+};
+
+// In MADT order: each P-core's two threads side by side, then the E-cores.
+static const uint32_t target_ids[] = {
+    0, 1, 8, 9, 16, 17, 24, 25, 32, 33, 40, 41, 48, 49, 56, 57, // P-cores
+    72, 74, 76, 78,                                             // E-cores
+};
+#define TARGET_CPUS (sizeof target_ids / sizeof target_ids[0])
+
+static void test_target_madt(void) {
+    const acpi_madt_t *madt = (const acpi_madt_t *)target_madt;
+    CHECK(acpi_checksum_ok(target_madt, sizeof target_madt));
+    CHECK_EQ(madt->header.length, sizeof target_madt);
+
+    madt_cpu_t cpus[TARGET_CPUS];
+    madt_ioapic_t ioapics[1];
+    madt_info_t info;
+    CHECK_EQ(madt_parse(madt, &info, cpus, TARGET_CPUS, ioapics, 1), KSTATUS_SUCCESS);
+    CHECK_EQ(info.lapic_phys, MADT_LAPIC_DEFAULT);
+    CHECK_EQ(info.flags, MADT_FLAG_PCAT_COMPAT);
+    CHECK_EQ(info.cpu_count, TARGET_CPUS);
+    // Twelve more Local APIC entries, disabled with the broadcast ID: the
+    // firmware is shared with parts that have more threads.
+    CHECK_EQ(info.cpu_disabled, 12);
+    CHECK_EQ(info.cpu_online_capable, 0);
+    CHECK_EQ(info.cpu_duplicate, 0);
+    CHECK_EQ(info.ioapic_count, 1);
+    CHECK_EQ(info.override_count, 2);
+    CHECK_EQ(info.nmi_count, 24);
+    CHECK_EQ(info.other_count, 0);
+
+    for (size_t i = 0; i < TARGET_CPUS; i++) {
+        CHECK_EQ(cpus[i].apic_id, target_ids[i]);
+        CHECK_EQ(cpus[i].uid, i);
+    }
+    CHECK_EQ(ioapics[0].id, 2);
+    CHECK_EQ(ioapics[0].phys, IOAPIC_DEFAULT);
+    CHECK_EQ(ioapics[0].gsi_base, 0);
+}
+
 int main(void) {
+    test_target_madt();
     test_desktop();
     test_capacity();
     test_x2apic_only();

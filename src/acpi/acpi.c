@@ -1,6 +1,5 @@
 #include "acpi/acpi.h"
 #include "acpi/tables.h"
-#include "arch/cpuid.h"
 #include "mm/hhdm.h"
 #include "serial.h"
 
@@ -169,43 +168,357 @@ static void report_madt(void) {
     report_count("other entries           ", info->other_count);
 }
 
-// This CPU's APIC ID (SDM Vol. 3A, "CPUID Extensions And Topology Enumeration"
-// and "Consistency of APIC IDs and CPUID"). When leaf 0BH exists, its EDX holds
-// all 32 bits, in xAPIC and x2APIC mode alike; the leaf exists when the CPU
-// implements it and its EBX is nonzero. CPUID.01H:EBX[31:24], the initial APIC
-// ID, holds only the low 8 bits.
-static uint32_t current_apic_id(void) {
-    if (cpuid(CPUID_LEAF_VENDOR, 0).eax >= CPUID_LEAF_EXT_TOPOLOGY) {
-        cpuid_regs_t regs = cpuid(CPUID_LEAF_EXT_TOPOLOGY, 0);
-        if (regs.ebx != 0) {
-            return regs.edx;
-        }
-    }
-    return cpuid(CPUID_LEAF_FEATURES, 0).ebx >> CPUID_FEATURES_EBX_APIC_ID_SHIFT;
+// A list of count entries of size bytes from the heap, or null for none.
+static kstatus_t alloc_list(heap_t *heap, uint64_t count, uint64_t size, void **out) {
+    *out = nullptr;
+    return count ? heap_alloc(heap, count * size, out) : KSTATUS_SUCCESS;
 }
 
-// ACPI asks firmware to list the boot processor first. Says whether it did,
-// since per-CPU numbering will start from that list.
-static void report_boot_cpu(void) {
-    uint32_t apic_id = current_apic_id();
-    puts("[acpi] boot CPU APIC ID        ");
-    putdec(apic_id);
-    puts("\n");
+static void free_list(heap_t *heap, void *list) {
+    if (list) {
+        (void)heap_free(heap, list);
+    }
+}
 
-    for (uint32_t i = 0; i < platform.madt.cpu_count; i++) {
-        if (platform.cpus[i].apic_id != apic_id) {
-            continue;
+// Prints a byte as two lowercase hex digits, as lspci prints PCI locations.
+static void put_hex2(uint8_t value) {
+    putc("0123456789abcdef"[value >> 4]);
+    putc("0123456789abcdef"[value & 0xF]);
+}
+
+typedef struct {
+    uint32_t bit;
+    const char *name;
+} flag_name_t;
+
+// The names of the bits of flags set in names, comma separated, or "none".
+// Bits with no name are left out; the caller prints the raw value beside.
+static void put_flags(uint32_t flags, const flag_name_t *names, size_t count) {
+    bool any = false;
+    for (size_t i = 0; i < count; i++) {
+        if (flags & names[i].bit) {
+            puts(any ? ", " : "");
+            puts(names[i].name);
+            any = true;
         }
-        if (i == 0) {
-            puts("[acpi] The boot CPU is the MADT's first processor.\n");
-        } else {
-            puts("[acpi] WARNING: The boot CPU is MADT processor ");
-            putdec(i);
-            puts(", not the first.\n");
-        }
+    }
+    if (!any) {
+        puts("none");
+    }
+}
+
+// "I/O 0x...1804, 16 bits", or "none" when the register is absent.
+static void put_gas(const acpi_gas_t *gas) {
+    if (gas->address == 0) {
+        puts("none");
         return;
     }
-    puts("[acpi] WARNING: The MADT does not list the boot CPU.\n");
+    if (gas->space_id == ACPI_GAS_SPACE_SYSTEM_IO) {
+        puts("I/O ");
+    } else if (gas->space_id == ACPI_GAS_SPACE_SYSTEM_MEMORY) {
+        puts("MMIO ");
+    } else {
+        puts("address space ");
+        putdec(gas->space_id);
+        puts(" ");
+    }
+    puthex(gas->address);
+    puts(", ");
+    putdec(gas->bit_width);
+    puts(" bits");
+    if (gas->bit_offset) {
+        puts(" from bit ");
+        putdec(gas->bit_offset);
+    }
+}
+
+static void report_gas(const char *name, const acpi_gas_t *gas) {
+    puts("[acpi] ");
+    puts(name);
+    put_gas(gas);
+    puts("\n");
+}
+
+static kstatus_t read_fadt(void) {
+    const acpi_sdt_header_t *header;
+    kstatus_t status = acpi_table_find(&tables, ACPI_SIG_FADT, 0, &header);
+    if (kstatus_failed(status)) {
+        puts("[acpi] ERROR: No valid FADT: ");
+        put_status(status);
+        return status;
+    }
+    status = fadt_parse(header, &platform.fadt);
+    if (kstatus_failed(status)) {
+        puts("[acpi] ERROR: The FADT is malformed: ");
+        put_status(status);
+        return status;
+    }
+    kv("[acpi] FADT at ", virt_to_phys(header));
+    return KSTATUS_SUCCESS;
+}
+
+static const flag_name_t boot_arch_names[] = {
+    {FADT_BOOT_ARCH_LEGACY_DEVICES, "legacy devices"},
+    {FADT_BOOT_ARCH_8042, "8042"},
+    {FADT_BOOT_ARCH_VGA_NOT_PRESENT, "no VGA"},
+    {FADT_BOOT_ARCH_MSI_NOT_SUPPORTED, "no MSI"},
+    {FADT_BOOT_ARCH_PCIE_ASPM_CONTROLS, "no OS ASPM"},
+    {FADT_BOOT_ARCH_CMOS_RTC_NOT_PRESENT, "no CMOS RTC"},
+};
+
+static void report_fadt(void) {
+    const fadt_info_t *fadt = &platform.fadt;
+    bool hw_reduced = fadt->flags & FADT_FLAG_HW_REDUCED_ACPI;
+
+    puts("[acpi] FADT revision ");
+    putdec(fadt->revision);
+    puts(", SCI IRQ ");
+    putdec(fadt->sci_irq);
+    puts(", flags ");
+    puthex(fadt->flags);
+    puts("\n");
+    report_gas("PM1a control      ", &fadt->pm1a_cnt);
+    report_gas("PM1b control      ", &fadt->pm1b_cnt);
+
+    puts("[acpi] PM timer          ");
+    put_gas(&fadt->pm_tmr);
+    if (fadt->pm_tmr.address) {
+        puts(fadt->flags & FADT_FLAG_TMR_VAL_EXT ? ", 32-bit counter" : ", 24-bit counter");
+    }
+    puts("\n");
+
+    puts("[acpi] reset register    ");
+    if (fadt->flags & FADT_FLAG_RESET_REG_SUP) {
+        put_gas(&fadt->reset_reg);
+        puts(", value ");
+        puthex(fadt->reset_value);
+    } else {
+        puts("none");
+    }
+    puts("\n");
+
+    puts("[acpi] HW-reduced        ");
+    puts(hw_reduced ? "yes" : "no");
+    puts(", low-power S0 idle ");
+    puts(fadt->flags & FADT_FLAG_LOW_POWER_S0_IDLE_CAPABLE ? "yes\n" : "no\n");
+    if (hw_reduced) {
+        report_gas("sleep control     ", &fadt->sleep_control);
+        report_gas("sleep status      ", &fadt->sleep_status);
+    }
+
+    puts("[acpi] boot arch         ");
+    puthex(fadt->boot_arch);
+    puts(": ");
+    put_flags(fadt->boot_arch, boot_arch_names, sizeof boot_arch_names / sizeof boot_arch_names[0]);
+    puts("\n");
+}
+
+// Without an MCFG the VMM can't reach config space past 256 bytes. The PCI
+// config filter (M5) needs it; nothing before that does.
+static kstatus_t read_mcfg(heap_t *heap) {
+    const acpi_sdt_header_t *header;
+    kstatus_t status = acpi_table_find(&tables, ACPI_SIG_MCFG, 0, &header);
+    if (status == KSTATUS_NOT_FOUND) {
+        puts("[acpi] WARNING: No MCFG: PCI config space past 256 bytes is out of reach.\n");
+        return KSTATUS_SUCCESS;
+    }
+    if (kstatus_failed(status)) {
+        puts("[acpi] ERROR: The MCFG is invalid: ");
+        put_status(status);
+        return status;
+    }
+    const acpi_mcfg_t *mcfg = (const acpi_mcfg_t *)header;
+
+    uint32_t count;
+    status = mcfg_parse(mcfg, nullptr, 0, &count);
+    if (kstatus_failed(status)) {
+        puts("[acpi] ERROR: The MCFG is malformed: ");
+        put_status(status);
+        return status;
+    }
+
+    void *ecam;
+    status = alloc_list(heap, count, sizeof(mcfg_ecam_t), &ecam);
+    if (kstatus_succeeded(status)) {
+        status = mcfg_parse(mcfg, ecam, count, &count);
+    }
+    if (kstatus_failed(status)) {
+        puts("[acpi] ERROR: Could not keep the MCFG's windows: ");
+        put_status(status);
+        free_list(heap, ecam);
+        return status;
+    }
+
+    platform.ecam = ecam;
+    platform.ecam_count = count;
+    kv("[acpi] MCFG at ", virt_to_phys(mcfg));
+    return KSTATUS_SUCCESS;
+}
+
+static void report_mcfg(void) {
+    for (uint32_t i = 0; i < platform.ecam_count; i++) {
+        const mcfg_ecam_t *ecam = &platform.ecam[i];
+        puts("[acpi] ECAM segment ");
+        putdec(ecam->segment);
+        puts(", buses ");
+        put_hex2(ecam->bus_start);
+        puts("-");
+        put_hex2(ecam->bus_end);
+        puts(", base ");
+        puthex(ecam->base_phys);
+        puts("\n");
+    }
+}
+
+// VT-d is what keeps each guest's devices from DMA into the VMM and the other
+// guest, so the design can't run without it; but nothing before M4 programs
+// it, so a missing DMAR only warns for now.
+static kstatus_t read_dmar(heap_t *heap) {
+    const acpi_sdt_header_t *header;
+    kstatus_t status = acpi_table_find(&tables, ACPI_SIG_DMAR, 0, &header);
+    if (status == KSTATUS_NOT_FOUND) {
+        puts("[acpi] WARNING: No DMAR: VT-d is off in firmware setup, or absent. "
+             "M4 (DMA and interrupt remapping) needs it.\n");
+        return KSTATUS_SUCCESS;
+    }
+    if (kstatus_failed(status)) {
+        puts("[acpi] ERROR: The DMAR is invalid: ");
+        put_status(status);
+        return status;
+    }
+    const acpi_dmar_t *dmar = (const acpi_dmar_t *)header;
+
+    dmar_info_t info;
+    status = dmar_parse(dmar, &info, nullptr, 0, nullptr, 0, nullptr, 0);
+    if (kstatus_failed(status)) {
+        puts("[acpi] ERROR: The DMAR is malformed: ");
+        put_status(status);
+        return status;
+    }
+
+    void *units = nullptr, *rmrrs = nullptr, *scopes = nullptr;
+    status = alloc_list(heap, info.unit_count, sizeof(dmar_unit_t), &units);
+    if (kstatus_succeeded(status)) {
+        status = alloc_list(heap, info.rmrr_count, sizeof(dmar_rmrr_t), &rmrrs);
+    }
+    if (kstatus_succeeded(status)) {
+        status = alloc_list(heap, info.scope_count, sizeof(dmar_scope_t), &scopes);
+    }
+    if (kstatus_succeeded(status)) {
+        status = dmar_parse(dmar, &info, units, info.unit_count, rmrrs, info.rmrr_count, scopes, info.scope_count);
+    }
+    if (kstatus_failed(status)) {
+        puts("[acpi] ERROR: Could not keep the DMAR's lists: ");
+        put_status(status);
+        free_list(heap, units);
+        free_list(heap, rmrrs);
+        free_list(heap, scopes);
+        return status;
+    }
+
+    platform.dmar = info;
+    platform.dmar_units = units;
+    platform.dmar_rmrrs = rmrrs;
+    platform.dmar_scopes = scopes;
+    kv("[acpi] DMAR at ", virt_to_phys(dmar));
+    return KSTATUS_SUCCESS;
+}
+
+static const flag_name_t dmar_flag_names[] = {
+    {DMAR_FLAG_INTR_REMAP, "interrupt remapping"},
+    {DMAR_FLAG_X2APIC_OPT_OUT, "x2APIC opt-out"},
+    {DMAR_FLAG_DMA_CTRL_PLATFORM_OPT_IN, "platform DMA opt-in"},
+};
+
+// What a scope entry names: "PCI endpoint 00:02.0", "IOAPIC 2 f0:1f.0", or a
+// bridge two hops deep, "PCI sub-hierarchy 00:1c.0/00.0".
+static void report_scope(const dmar_scope_t *scope) {
+    puts("[acpi]   ");
+    switch (scope->type) {
+    case DMAR_SCOPE_PCI_ENDPOINT:     puts("PCI endpoint "); break;
+    case DMAR_SCOPE_PCI_SUBHIERARCHY: puts("PCI sub-hierarchy "); break;
+    case DMAR_SCOPE_IOAPIC:           puts("IOAPIC "); break;
+    case DMAR_SCOPE_HPET:             puts("HPET "); break;
+    case DMAR_SCOPE_ACPI_NAMESPACE:   puts("ACPI device "); break;
+    default:
+        puts("scope type ");
+        putdec(scope->type);
+        puts(" ");
+        break;
+    }
+    if (scope->type == DMAR_SCOPE_IOAPIC || scope->type == DMAR_SCOPE_HPET
+        || scope->type == DMAR_SCOPE_ACPI_NAMESPACE) {
+        putdec(scope->enum_id);
+        puts(" ");
+    }
+    put_hex2(scope->start_bus);
+    for (uint8_t i = 0; i < scope->hop_count; i++) {
+        puts(i ? "/" : ":");
+        put_hex2(scope->path[i].device);
+        puts(".");
+        putdec(scope->path[i].function);
+    }
+    puts("\n");
+}
+
+static void report_scopes(uint32_t first, uint32_t count) {
+    for (uint32_t i = 0; i < count; i++) {
+        report_scope(&platform.dmar_scopes[first + i]);
+    }
+}
+
+static void report_dmar(void) {
+    const dmar_info_t *info = &platform.dmar;
+    if (info->unit_count == 0) {
+        return;
+    }
+
+    puts("[acpi] DMAR host address width ");
+    putdec(info->host_addr_width);
+    puts(" bits, flags ");
+    puthex(info->flags);
+    puts(": ");
+    put_flags(info->flags, dmar_flag_names, sizeof dmar_flag_names / sizeof dmar_flag_names[0]);
+    puts("\n");
+
+    for (uint32_t i = 0; i < info->unit_count; i++) {
+        const dmar_unit_t *unit = &platform.dmar_units[i];
+        puts("[acpi] remapping unit ");
+        putdec(i);
+        puts(": registers ");
+        puthex(unit->reg_phys);
+        puts(", size ");
+        puthex(unit->reg_size);
+        puts(", segment ");
+        putdec(unit->segment);
+        puts(unit->flags & DMAR_DRHD_INCLUDE_PCI_ALL ? ", all other PCI devices\n" : "\n");
+        report_scopes(unit->scope_first, unit->scope_count);
+    }
+
+    // Inclusive limits, as Linux prints RMRRs.
+    for (uint32_t i = 0; i < info->rmrr_count; i++) {
+        const dmar_rmrr_t *rmrr = &platform.dmar_rmrrs[i];
+        puts("[acpi] RMRR ");
+        putdec(i);
+        puts(": ");
+        puthex(rmrr->base_phys);
+        puts("-");
+        puthex(rmrr->base_phys + rmrr->size - 1);
+        puts(", segment ");
+        putdec(rmrr->segment);
+        puts("\n");
+        report_scopes(rmrr->scope_first, rmrr->scope_count);
+    }
+    report_count("remapping units         ", info->unit_count);
+    report_count("reserved memory regions ", info->rmrr_count);
+    report_count("other DMAR structures   ", info->other_count);
+
+    // The design remaps every interrupt and runs the guests in x2APIC mode.
+    if (!(info->flags & DMAR_FLAG_INTR_REMAP)) {
+        puts("[acpi] WARNING: The DMAR reports no interrupt remapping, which the design requires.\n");
+    } else if (info->flags & DMAR_FLAG_X2APIC_OPT_OUT) {
+        puts("[acpi] WARNING: The DMAR asks the OS not to enable x2APIC, which the design uses.\n");
+    }
 }
 
 kstatus_t acpi_init(uint64_t rsdp_phys, heap_t *heap) {
@@ -232,7 +545,24 @@ kstatus_t acpi_init(uint64_t rsdp_phys, heap_t *heap) {
         return status;
     }
     report_madt();
-    report_boot_cpu();
+
+    status = read_fadt();
+    if (kstatus_failed(status)) {
+        return status;
+    }
+    report_fadt();
+
+    status = read_mcfg(heap);
+    if (kstatus_failed(status)) {
+        return status;
+    }
+    report_mcfg();
+
+    status = read_dmar(heap);
+    if (kstatus_failed(status)) {
+        return status;
+    }
+    report_dmar();
 
     platform_ready = true;
     return KSTATUS_SUCCESS;

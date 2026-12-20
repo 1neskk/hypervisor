@@ -49,7 +49,10 @@ add_executable(kernel
   src/panic.c
   src/log/hvlog.c
   src/acpi/acpi.c
+  src/acpi/dmar.c
+  src/acpi/fadt.c
   src/acpi/madt.c
+  src/acpi/mcfg.c
   src/acpi/tables.c
   src/mm/hhdm.c
   src/mm/frame_alloc.c
@@ -59,6 +62,7 @@ add_executable(kernel
   src/arch/idt.c
   src/arch/exception.c
   src/arch/exception_entry.asm
+  src/arch/percpu.c
   src/X64/global_descriptor_table.asm
   src/X64/long_mode.asm
   src/vmx/caps.c

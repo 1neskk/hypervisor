@@ -60,6 +60,23 @@ _Static_assert(offsetof(acpi_sdt_header_t, length)       == 4, "acpi_sdt_header_
 _Static_assert(offsetof(acpi_sdt_header_t, checksum)     == 9, "acpi_sdt_header_t checksum offset");
 _Static_assert(offsetof(acpi_sdt_header_t, oem_revision) == 24, "acpi_sdt_header_t oem_revision offset");
 
+// ACPI 6.5, "Generic Address Structure (GAS)": where a register lives, in
+// which address space, and how wide it is. Tables embed it at any offset, so
+// its 64-bit address is often misaligned.
+#define ACPI_GAS_SPACE_SYSTEM_MEMORY 0
+#define ACPI_GAS_SPACE_SYSTEM_IO     1
+
+typedef struct __attribute__((packed)) {
+    uint8_t  space_id;    // ACPI_GAS_SPACE_*
+    uint8_t  bit_width;   // of the register, 0 for a structure of registers
+    uint8_t  bit_offset;  // of the register within the address
+    uint8_t  access_size; // 0 undefined (legacy), 1 byte, 2 word, 3 dword, 4 qword
+    uint64_t address;     // 0 means the register is absent
+} acpi_gas_t;
+
+_Static_assert(sizeof(acpi_gas_t)            == 12, "acpi_gas_t size");
+_Static_assert(offsetof(acpi_gas_t, address) == 4, "acpi_gas_t address offset");
+
 // ACPI 6.5, "Root System Description Table (RSDT)" and "Extended System
 // Description Table (XSDT)": the header, then an array of table addresses,
 // 32-bit in the RSDT and 64-bit in the XSDT. The array starts at offset 36,

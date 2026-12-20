@@ -38,4 +38,19 @@ static inline cpuid_regs_t cpuid(uint32_t leaf, uint32_t subleaf) {
     return regs;
 }
 
+// This CPU's APIC ID (SDM Vol. 3A, "CPUID Extensions And Topology Enumeration"
+// and "Consistency of APIC IDs and CPUID"). When leaf 0BH exists, its EDX holds
+// all 32 bits, in xAPIC and x2APIC mode alike; the leaf exists when the CPU
+// implements it and its EBX is nonzero. CPUID.01H:EBX[31:24], the initial APIC
+// ID, holds only the low 8 bits.
+static inline uint32_t cpuid_apic_id(void) {
+    if (cpuid(CPUID_LEAF_VENDOR, 0).eax >= CPUID_LEAF_EXT_TOPOLOGY) {
+        cpuid_regs_t regs = cpuid(CPUID_LEAF_EXT_TOPOLOGY, 0);
+        if (regs.ebx != 0) {
+            return regs.edx;
+        }
+    }
+    return cpuid(CPUID_LEAF_FEATURES, 0).ebx >> CPUID_FEATURES_EBX_APIC_ID_SHIFT;
+}
+
 #endif // ARCH_CPUID_H
