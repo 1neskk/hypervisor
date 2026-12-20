@@ -84,6 +84,17 @@ static inline void puthex(uint64_t v) {
         putc("0123456789ABCDEF"[(v >> i) & 0xF]);
 }
 
+static inline void putdec(uint64_t v) {
+    char digits[20];
+    int n = 0;
+    do {
+        digits[n++] = (char)('0' + v % 10);
+        v /= 10;
+    } while (v);
+    while (n)
+        putc(digits[--n]);
+}
+
 static inline void kv(const char *k, uint64_t v) {
     puts(k);
     puthex(v);

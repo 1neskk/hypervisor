@@ -2,6 +2,7 @@
 #include "mm/page.h"
 
 uint64_t hhdm_offset;
+uint64_t hhdm_end;
 
 kstatus_t hhdm_init(uint64_t offset) {
     // Offset must be in the higher-half and page-aligned.
@@ -11,6 +12,15 @@ kstatus_t hhdm_init(uint64_t offset) {
 
     hhdm_offset = offset;
     return KSTATUS_SUCCESS;
+}
+
+void hhdm_set_end(uint64_t end) {
+    hhdm_end = end;
+}
+
+bool hhdm_covers(uint64_t phys, uint64_t len) {
+    // Written so that phys + len never has to be computed: it can wrap.
+    return len <= hhdm_end && phys <= hhdm_end - len;
 }
 
 // Raises *end to base + size, if that is higher. False if base + size wraps.

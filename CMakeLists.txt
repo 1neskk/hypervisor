@@ -48,6 +48,9 @@ add_executable(kernel
   src/mem.c
   src/panic.c
   src/log/hvlog.c
+  src/acpi/acpi.c
+  src/acpi/madt.c
+  src/acpi/tables.c
   src/mm/hhdm.c
   src/mm/frame_alloc.c
   src/mm/pmm.c

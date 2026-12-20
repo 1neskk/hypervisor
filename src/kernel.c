@@ -1,6 +1,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include "kernel.h"
+#include "acpi/acpi.h"
 #include "arch/cpuid.h"
 #include "arch/exception.h"
 #include "arch/idt.h"
@@ -107,16 +108,6 @@ kstatus_t kernel_init(boot_info_t *boot_info, uint64_t rsp, uint64_t cr3) {
         return KSTATUS_FAILURE;
     }
 
-    const char* sig = phys_to_virt(boot_info->rsdp);
-    const char* expected_sig = "RSD PTR ";
-    for (int i = 0; i < 8; i++) {
-        if (!boot_info->rsdp || sig[i] != expected_sig[i]) {
-            return KSTATUS_FAILURE;
-        }
-    }
-
-    kv("[kernel] RSDP signature    ", (uint64_t)sig);
-
     // UEFI handoff is in long mode, so we should be in long mode as well.
     if (!check_long_mode()) {
         puts("[kernel] ERROR: Long mode not enabled.\n");
@@ -154,6 +145,11 @@ kstatus_t kernel_init(boot_info_t *boot_info, uint64_t rsp, uint64_t cr3) {
     }
 
     status = init_heap();
+    if (kstatus_failed(status)) {
+        return status;
+    }
+
+    status = acpi_init(boot_info->rsdp, &vmm_heap);
     if (kstatus_failed(status)) {
         return status;
     }
@@ -211,6 +207,7 @@ static kstatus_t init_pagetables(boot_info_t *boot_info) {
     // address only these tables know, and from here on the kernel runs on them.
     kv("[pt] loading cr3     ", vmm_pt.root_phys);
     write_cr3(vmm_pt.root_phys);
+    hhdm_set_end(span);
     puts("[pt] page tables installed.\n");
 
     status = pagetable_self_test();

@@ -20,9 +20,10 @@ invariants, risks and the milestone plan — is in [docs/architecture.md](docs/a
 Early-stage and **not yet usable as a hypervisor**: there is no VMXON, EPT, SMP or
 device passthrough yet. The kernel boots from the UEFI loader, programs the UART,
 installs a GDT/TSS/IDT, brings up the frame allocator, page tables and heap over the
-loader-reserved memory pool, and reports the CPU's VMX capabilities over serial. M1 has
-been run on the target machine as well as in QEMU. The milestone plan and each
-milestone's exit test are under Roadmap in the architecture doc.
+loader-reserved memory pool, lists the processors and IOAPICs the ACPI MADT describes,
+and reports the CPU's VMX capabilities over serial. M1 has been run on the target machine
+as well as in QEMU. The milestone plan and each milestone's exit test are under Roadmap
+in the architecture doc.
 
 Done:
 
@@ -32,12 +33,14 @@ Done:
       page tables (HHDM window + kernel image), first-fit kernel heap, panic path
 - [x] CPUID and VMX capability MSR detection: every feature the design relies on, listed
       as required or optional and reported over serial
-- [x] Host unit tests for the allocator, page tables, heap, HHDM, IDT, log ring and VMX
-      decoder
+- [x] ACPI table walk (RSDP, XSDT/RSDT) and MADT parser: the usable processors and
+      IOAPICs, reported over serial
+- [x] Host unit tests for the allocator, page tables, heap, HHDM, IDT, log ring, VMX
+      decoder and ACPI parsers
 
 Next:
 
-- [ ] ACPI parser (MADT, DMAR, MCFG, FADT) and per-CPU GDT/TSS/stacks — rest of M2
+- [ ] DMAR, MCFG and FADT parsers, and per-CPU GDT/TSS/stacks — rest of M2
 - [ ] VMXON on every core, identity EPT, INIT/SIPI — M3
 - [ ] VT-d, world switch, dGPU handoff — M4–M7
 - [ ] GOP framebuffer console (optional)
@@ -123,8 +126,9 @@ qemu-system-x86_64 \
 ## Testing
 
 Hardware-independent logic — allocators, page-table and HHDM helpers, IDT policy, the
-VMX capability decoder — lives in files that include no asm and touch no hardware, so
-the host build compiles it directly with the system compiler and libc:
+VMX capability decoder, the ACPI table and MADT parsers — lives in files that include no
+asm and touch no hardware, so the host build compiles it directly with the system
+compiler and libc:
 
 ```
 make test

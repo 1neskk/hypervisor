@@ -15,7 +15,9 @@
     X(KSTATUS_PERMISSION_DENIED,        -7)   \
     X(KSTATUS_IO_ERROR,                 -8)   \
     X(KSTATUS_UNKNOWN_ERROR,            -9)   \
-    X(KSTATUS_NOT_SUPPORTED,            -10)
+    X(KSTATUS_NOT_SUPPORTED,            -10)  \
+    X(KSTATUS_BAD_CHECKSUM,             -11)  \
+    X(KSTATUS_MALFORMED,                -12)
 
 #define KSTATUS_ENUMERATOR(name, value) name = (value),
 #pragma GCC diagnostic push

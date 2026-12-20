@@ -82,9 +82,30 @@ static void test_refuses(void) {
     CHECK_EQ(span, 0x1234); // left alone on every refusal
 }
 
+static void test_covers(void) {
+    // Before the VMM's tables are in, nothing is covered.
+    hhdm_set_end(0);
+    CHECK(!hhdm_covers(0, 1));
+    CHECK(!hhdm_covers(0x1000, 0x1000));
+
+    hhdm_set_end(MAP_TOP_ROUNDED);
+    CHECK(hhdm_covers(0, 0x1000));
+    CHECK(hhdm_covers(0, MAP_TOP_ROUNDED)); // all of it
+    CHECK(hhdm_covers(MAP_TOP_ROUNDED - 0x1000, 0x1000));
+    CHECK(hhdm_covers(MAP_TOP_ROUNDED, 0)); // empty, at the very end
+    CHECK(!hhdm_covers(0, MAP_TOP_ROUNDED + 1));
+    CHECK(!hhdm_covers(MAP_TOP_ROUNDED - 0xFFF, 0x1000)); // straddles the end
+    CHECK(!hhdm_covers(MAP_TOP_ROUNDED, 1));
+
+    // phys + len wraps past 2^64 and would land inside if it were computed.
+    CHECK(!hhdm_covers(0xFFFFFFFFFFFFF000ull, 0x2000));
+    CHECK(!hhdm_covers(0x1000, UINT64_MAX));
+}
+
 int main(void) {
     test_covers_the_map();
     test_covers_a_framebuffer_above_the_map();
     test_refuses();
+    test_covers();
     return test_result();
 }

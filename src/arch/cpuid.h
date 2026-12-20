@@ -4,8 +4,9 @@
 #include <stdint.h>
 
 // CPUID leaves and feature bits the VMM reads.
-#define CPUID_LEAF_VENDOR       0x00000000u // EBX, EDX, ECX: the vendor string, e.g. "GenuineIntel"
-#define CPUID_LEAF_FEATURES     0x00000001u // ECX, EDX: feature flags
+#define CPUID_LEAF_VENDOR       0x00000000u // EAX: the highest basic leaf; EBX, EDX, ECX: the vendor string, e.g. "GenuineIntel"
+#define CPUID_LEAF_FEATURES     0x00000001u // EBX[31:24]: initial APIC ID; ECX, EDX: feature flags
+#define CPUID_LEAF_EXT_TOPOLOGY 0x0000000Bu // EDX: this logical processor's x2APIC ID (SDM Vol. 3A, "Consistency of APIC IDs and CPUID")
 #define CPUID_LEAF_EXT_MAX      0x80000000u // EAX: the highest extended leaf the CPU implements
 #define CPUID_LEAF_EXT_FEATURES 0x80000001u // ECX, EDX: extended feature flags
 
@@ -19,6 +20,10 @@
 #define CPUID_FEATURES_ECX_VMX (1u << 5) // the CPU implements VMX and its capability MSRs
 
 #define CPUID_EXT_FEATURES_EDX_PAGE1GB (1u << 26) // 1 GiB pages with 4-level paging
+
+// SDM Vol. 3A, "Local APIC ID": CPUID.01H:EBX[31:24] is the initial APIC ID,
+// only 8 bits wide.
+#define CPUID_FEATURES_EBX_APIC_ID_SHIFT 24
 
 typedef struct {
     uint32_t eax, ebx, ecx, edx;
