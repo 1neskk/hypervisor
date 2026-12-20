@@ -32,20 +32,20 @@ static const acpi_mcfg_t *end(void) {
     return (const acpi_mcfg_t *)table;
 }
 
-// Modeled on the target's MCFG as its Linux log reports it: 60 bytes, one
-// window for segment 0, buses 00-E0, at 0xC0000000.
+// The target's MCFG, dumped from /sys/firmware/acpi/tables/MCFG on its Arch
+// install: AMI firmware, OEM "ALASKA", revision 1, 60 bytes. It holds one
+// window, for segment 0, buses 00-E0, at 0xC0000000.
+static const uint8_t target_mcfg[] = {
+#embed "fixtures/target-mcfg.bin"
+};
+
 #define TARGET_ECAM_BASE 0xC0000000ull
 #define TARGET_BUS_END   0xE0
 
-static const acpi_mcfg_t *target_mcfg(void) {
-    begin();
-    add(TARGET_ECAM_BASE, 0, 0x00, TARGET_BUS_END);
-    return end();
-}
-
 static void test_target(void) {
-    const acpi_mcfg_t *mcfg = target_mcfg();
-    CHECK_EQ(mcfg->header.length, 60);
+    const acpi_mcfg_t *mcfg = (const acpi_mcfg_t *)target_mcfg;
+    CHECK(acpi_checksum_ok(target_mcfg, sizeof target_mcfg));
+    CHECK_EQ(mcfg->header.length, sizeof target_mcfg);
 
     mcfg_ecam_t ecam[1];
     uint32_t count = 0;

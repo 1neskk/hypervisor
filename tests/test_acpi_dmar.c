@@ -88,33 +88,32 @@ static kstatus_t count_only(const acpi_dmar_t *dmar) {
     return dmar_parse(dmar, &info, nullptr, 0, nullptr, 0, nullptr, 0);
 }
 
-// Modeled on the target's DMAR as its Linux log reports it: 136 bytes,
-// revision 1, OEM "INTEL " / "EDK2    ", a 39-bit host address width, a unit
-// at 0xFED90000 for the iGPU (00:02.0), a unit at 0xFED91000 with
-// INCLUDE_PCI_ALL whose scope names IOAPIC 2 and HPET 0, and an RMRR
-// 0x7C000000-0x807FFFFF for the iGPU. The log doesn't show the IOAPIC's and
-// HPET's paths: f0:1f.0 and 00:1f.0 are assumed. Linux enabled interrupt
-// remapping in x2APIC mode, so INTR_REMAP is set and X2APIC_OPT_OUT clear;
-// DMA_CTRL_PLATFORM_OPT_IN is unknown and left clear.
-#define TARGET_HAW_FIELD  38
-#define TARGET_GFX_UNIT   0xFED90000ull
-#define TARGET_OTHER_UNIT 0xFED91000ull
-#define TARGET_RMRR_BASE  0x7C000000ull
-#define TARGET_RMRR_LIMIT 0x807FFFFFull
-#define IOAPIC_BUS        0xF0
-#define LPC_DEVICE        0x1F
+// The target's DMAR, dumped from /sys/firmware/acpi/tables/DMAR on its Arch
+// install: revision 1, OEM "INTEL " / "EDK2    ", 136 bytes. It reports a
+// 39-bit host address width and sets INTR_REMAP and DMA_CTRL_PLATFORM_OPT_IN,
+// with X2APIC_OPT_OUT clear. Two units follow: one at 0xFED90000 for the iGPU
+// (00:02.0), and one at 0xFED91000 with INCLUDE_PCI_ALL whose scope names
+// IOAPIC 2 (00:1e.7) and HPET 0 (00:1e.6). Last comes an RMRR,
+// 0x7C000000-0x807FFFFF, for the iGPU.
+static const uint8_t target_dmar[] = {
+#embed "fixtures/target-dmar.bin"
+};
 
-static const acpi_dmar_t *target_dmar(void) {
-    begin(TARGET_HAW_FIELD, DMAR_FLAG_INTR_REMAP);
-    add_drhd(0, 0, 0, TARGET_GFX_UNIT);
-    SCOPE(DMAR_SCOPE_PCI_ENDPOINT, 0, 0x00, {0x02, 0});
-    add_drhd(DMAR_DRHD_INCLUDE_PCI_ALL, 0, 0, TARGET_OTHER_UNIT);
-    SCOPE(DMAR_SCOPE_IOAPIC, 2, IOAPIC_BUS, {LPC_DEVICE, 0});
-    SCOPE(DMAR_SCOPE_HPET, 0, 0x00, {LPC_DEVICE, 0});
-    add_rmrr(0, TARGET_RMRR_BASE, TARGET_RMRR_LIMIT);
-    SCOPE(DMAR_SCOPE_PCI_ENDPOINT, 0, 0x00, {0x02, 0});
-    return end();
-}
+// The target's values. The synthetic tables below reuse them.
+#define TARGET_HAW_FIELD       38
+#define TARGET_GFX_UNIT        0xFED90000ull
+#define TARGET_OTHER_UNIT      0xFED91000ull
+#define TARGET_RMRR_BASE       0x7C000000ull
+#define TARGET_RMRR_LIMIT      0x807FFFFFull
+#define TARGET_GFX_DEVICE      0x02
+#define TARGET_PCH_DEVICE      0x1E
+#define TARGET_IOAPIC_FUNCTION 7
+#define TARGET_HPET_FUNCTION   6
+
+// The IOAPIC scope the synthetic tables use: F0:1F.0, not the target's
+// 00:1e.7. Its start bus is nonzero, so a parser that drops start_bus shows.
+#define IOAPIC_BUS 0xF0
+#define LPC_DEVICE 0x1F
 
 static void check_scope(const dmar_scope_t *scope, uint8_t type, uint8_t enum_id, uint8_t start_bus,
                         uint8_t device, uint8_t function) {
@@ -127,8 +126,9 @@ static void check_scope(const dmar_scope_t *scope, uint8_t type, uint8_t enum_id
 }
 
 static void test_target(void) {
-    const acpi_dmar_t *dmar = target_dmar();
-    CHECK_EQ(dmar->header.length, 136);
+    const acpi_dmar_t *dmar = (const acpi_dmar_t *)target_dmar;
+    CHECK(acpi_checksum_ok(target_dmar, sizeof target_dmar));
+    CHECK_EQ(dmar->header.length, sizeof target_dmar);
 
     dmar_info_t info;
     dmar_unit_t units[2];
@@ -137,7 +137,7 @@ static void test_target(void) {
     memset(&info, 0xA5, sizeof info);
     CHECK_EQ(dmar_parse(dmar, &info, units, 2, rmrrs, 1, scopes, 4), KSTATUS_SUCCESS);
     CHECK_EQ(info.host_addr_width, 39);
-    CHECK_EQ(info.flags, DMAR_FLAG_INTR_REMAP);
+    CHECK_EQ(info.flags, DMAR_FLAG_INTR_REMAP | DMAR_FLAG_DMA_CTRL_PLATFORM_OPT_IN);
     CHECK_EQ(info.unit_count, 2);
     CHECK_EQ(info.rmrr_count, 1);
     CHECK_EQ(info.scope_count, 4);
@@ -162,10 +162,10 @@ static void test_target(void) {
     CHECK_EQ(rmrrs[0].scope_first, 3);
     CHECK_EQ(rmrrs[0].scope_count, 1);
 
-    check_scope(&scopes[0], DMAR_SCOPE_PCI_ENDPOINT, 0, 0x00, 0x02, 0);
-    check_scope(&scopes[1], DMAR_SCOPE_IOAPIC, 2, IOAPIC_BUS, LPC_DEVICE, 0);
-    check_scope(&scopes[2], DMAR_SCOPE_HPET, 0, 0x00, LPC_DEVICE, 0);
-    check_scope(&scopes[3], DMAR_SCOPE_PCI_ENDPOINT, 0, 0x00, 0x02, 0);
+    check_scope(&scopes[0], DMAR_SCOPE_PCI_ENDPOINT, 0, 0x00, TARGET_GFX_DEVICE, 0);
+    check_scope(&scopes[1], DMAR_SCOPE_IOAPIC, 2, 0x00, TARGET_PCH_DEVICE, TARGET_IOAPIC_FUNCTION);
+    check_scope(&scopes[2], DMAR_SCOPE_HPET, 0, 0x00, TARGET_PCH_DEVICE, TARGET_HPET_FUNCTION);
+    check_scope(&scopes[3], DMAR_SCOPE_PCI_ENDPOINT, 0, 0x00, TARGET_GFX_DEVICE, 0);
 
     // Counting alone gives the same answer.
     dmar_info_t counted;
@@ -182,7 +182,7 @@ static void test_target(void) {
 // come back, and the call fails. The heap copies let ASan catch any write past
 // the end.
 static void test_capacity(void) {
-    const acpi_dmar_t *dmar = target_dmar();
+    const acpi_dmar_t *dmar = (const acpi_dmar_t *)target_dmar;
     dmar_info_t info;
 
     dmar_unit_t *units = malloc(sizeof *units);
@@ -196,7 +196,7 @@ static void test_capacity(void) {
     CHECK(scopes != nullptr);
     CHECK_EQ(dmar_parse(dmar, &info, nullptr, 0, nullptr, 0, scopes, 3), KSTATUS_INVALID_ARGUMENT);
     CHECK_EQ(info.scope_count, 4);
-    check_scope(&scopes[2], DMAR_SCOPE_HPET, 0, 0x00, LPC_DEVICE, 0);
+    check_scope(&scopes[2], DMAR_SCOPE_HPET, 0, 0x00, TARGET_PCH_DEVICE, TARGET_HPET_FUNCTION);
     free(scopes);
 
     dmar_rmrr_t rmrr;

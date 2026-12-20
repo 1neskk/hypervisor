@@ -50,41 +50,38 @@ static bool gas_eq(acpi_gas_t a, acpi_gas_t b) {
 #define GAS_ACCESS_WORD      2
 #define GAS_ACCESS_DWORD     3
 
-// Modeled on the target's FADT: revision 6, 276 bytes, and the PM timer at
-// I/O port 0x1808 are from its Linux log. The rest is assumed: Intel's PMBASE
-// 0x1800 layout puts PM1a control at 0x1804, 16 bits wide; the reset register
-// is the usual I/O 0xCF9 with value 0x06; the SCI is the usual IRQ 9; the flags
-// and boot-arch values are plausible for an AMI desktop. As AMI firmware does,
-// it fills both the legacy and the X_ fields with the same registers.
+// The target's FADT, dumped from /sys/firmware/acpi/tables/FACP on its Arch
+// install: AMI firmware, OEM "ALASKA", revision 6, 276 bytes, the whole
+// revision 6 layout. As AMI firmware does, it fills both the legacy and the X_
+// fields with the same registers.
+static const uint8_t target_fadt_bytes[] = {
+#embed "fixtures/target-fadt.bin"
+};
+
+_Static_assert(sizeof target_fadt_bytes == sizeof(acpi_fadt_t), "the target's FADT is the full revision 6 layout");
+
+// The target's values. TARGET_FLAGS has FADT_FLAG_RESET_REG_SUP set, and
+// TMR_VAL_EXT, HW_REDUCED_ACPI and LOW_POWER_S0_IDLE_CAPABLE clear.
 #define TARGET_PM1A_CNT  0x1804
 #define TARGET_PM_TMR    0x1808
 #define TARGET_RESET     0xCF9
 #define TARGET_RESET_VAL 0x06
 #define TARGET_SCI       9
-#define TARGET_FLAGS     (FADT_FLAG_RESET_REG_SUP | FADT_FLAG_LOW_POWER_S0_IDLE_CAPABLE)
-#define TARGET_BOOT_ARCH (FADT_BOOT_ARCH_LEGACY_DEVICES | FADT_BOOT_ARCH_8042)
+#define TARGET_FLAGS     0x0003C6E5u
+#define TARGET_BOOT_ARCH FADT_BOOT_ARCH_PCIE_ASPM_CONTROLS
 
+// A copy of the target's FADT for a test to change. fadt_parse() doesn't check
+// the checksum, so a change doesn't have to fix it.
 static acpi_fadt_t target_fadt(void) {
-    acpi_fadt_t fadt = new_fadt(6, sizeof(acpi_fadt_t));
-    fadt.sci_int = TARGET_SCI;
-    fadt.pm1a_evt_blk = 0x1800;
-    fadt.pm1a_cnt_blk = TARGET_PM1A_CNT;
-    fadt.pm_tmr_blk = TARGET_PM_TMR;
-    fadt.pm1_evt_len = 4;
-    fadt.pm1_cnt_len = 2;
-    fadt.pm_tmr_len = 4;
-    fadt.iapc_boot_arch = TARGET_BOOT_ARCH;
-    fadt.flags = TARGET_FLAGS;
-    fadt.reset_reg = io_gas(8, GAS_ACCESS_BYTE, TARGET_RESET);
-    fadt.reset_value = TARGET_RESET_VAL;
-    fadt.x_pm1a_evt_blk = io_gas(32, GAS_ACCESS_WORD, 0x1800);
-    fadt.x_pm1a_cnt_blk = io_gas(16, GAS_ACCESS_WORD, TARGET_PM1A_CNT);
-    fadt.x_pm_tmr_blk = io_gas(32, GAS_ACCESS_DWORD, TARGET_PM_TMR);
+    acpi_fadt_t fadt;
+    memcpy(&fadt, target_fadt_bytes, sizeof fadt);
     return fadt;
 }
 
 static void test_target(void) {
+    CHECK(acpi_checksum_ok(target_fadt_bytes, sizeof target_fadt_bytes));
     acpi_fadt_t fadt = target_fadt();
+    CHECK_EQ(fadt.header.length, sizeof target_fadt_bytes);
     acpi_sdt_header_t *table = heap_table(&fadt);
     fadt_info_t info;
     memset(&info, 0xA5, sizeof info);
@@ -92,15 +89,24 @@ static void test_target(void) {
     CHECK_EQ(fadt_parse(table, &info), KSTATUS_SUCCESS);
     CHECK_EQ(info.revision, 6);
     CHECK_EQ(info.flags, TARGET_FLAGS);
+    // The reset register works, the PM timer counts 24 bits, the platform has
+    // fixed ACPI hardware, and S0 idle is not preferred over S3.
+    CHECK_EQ(info.flags & FADT_FLAG_RESET_REG_SUP, FADT_FLAG_RESET_REG_SUP);
+    CHECK_EQ(info.flags & FADT_FLAG_TMR_VAL_EXT, 0);
+    CHECK_EQ(info.flags & FADT_FLAG_HW_REDUCED_ACPI, 0);
+    CHECK_EQ(info.flags & FADT_FLAG_LOW_POWER_S0_IDLE_CAPABLE, 0);
     CHECK_EQ(info.boot_arch, TARGET_BOOT_ARCH);
     CHECK_EQ(info.sci_irq, TARGET_SCI);
     CHECK(gas_eq(info.pm1a_cnt, io_gas(16, GAS_ACCESS_WORD, TARGET_PM1A_CNT)));
-    CHECK_EQ(info.pm1b_cnt.address, 0);
     CHECK(gas_eq(info.pm_tmr, io_gas(32, GAS_ACCESS_DWORD, TARGET_PM_TMR)));
     CHECK(gas_eq(info.reset_reg, io_gas(8, GAS_ACCESS_BYTE, TARGET_RESET)));
     CHECK_EQ(info.reset_value, TARGET_RESET_VAL);
-    CHECK_EQ(info.sleep_control.address, 0);
-    CHECK_EQ(info.sleep_status.address, 0);
+    CHECK(gas_eq(info.sleep_control, (acpi_gas_t){0}));
+    CHECK(gas_eq(info.sleep_status, (acpi_gas_t){0}));
+    // X_PM1b_CNT_BLK has a space ID and an access size, but address 0, and
+    // the legacy PM1b port is 0 too: there is no PM1b block.
+    CHECK(fadt.x_pm1b_cnt_blk.space_id == ACPI_GAS_SPACE_SYSTEM_IO && fadt.x_pm1b_cnt_blk.address == 0);
+    CHECK(gas_eq(info.pm1b_cnt, (acpi_gas_t){0}));
     free(table);
 
     CHECK_EQ(fadt_parse(nullptr, &info), KSTATUS_INVALID_ARGUMENT);
