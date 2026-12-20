@@ -19,13 +19,15 @@ design, with the goals, non-goals, invariants, risks and milestone plan.
 
 ## Status
 
-The project is early-stage and **not yet usable as a hypervisor**. It has no VMXON, EPT,
-SMP or device passthrough yet. The kernel boots from the UEFI loader, programs the UART,
+The project is early-stage and **not yet usable as a hypervisor**. It has no VMCS, EPT
+or device passthrough yet. The kernel boots from the UEFI loader, programs the UART,
 loads the boot CPU's own GDT, TSS and IST stacks, and installs the IDT. It brings up
 the frame allocator, page tables and heap over the loader-reserved memory pool. It
 reads the ACPI MADT, FADT, MCFG and DMAR, prepares a per-CPU area for every processor,
-and reports the CPU's VMX capabilities over serial. M1 and M2 have run on the target
-machine as well as in QEMU. The milestone plan and each milestone's exit test are
+and reports the CPU's VMX capabilities over serial. The loader keeps boot services
+running and enters the kernel on every processor through MP Services, and each processor
+runs VMXON. The loader then halts, since there is no guest to launch yet. M1 and M2 have
+run on the target machine as well as in QEMU. VMXON on every core has run only in QEMU. The milestone plan and each milestone's exit test are
 under Roadmap in the architecture doc.
 
 Done:
@@ -42,13 +44,16 @@ Done:
 - [x] DMAR, MCFG and FADT parsers: VT-d remapping units and reserved memory regions,
       ECAM windows, and the PM1 control, PM timer and reset registers
 - [x] Per-CPU GDT, TSS and IST stacks, one area per processor, reached through GS base
+- [x] Reserved memory and VMXON on every core: the loader keeps boot services running,
+      enters the kernel on each processor through MP Services, and checks that the
+      firmware's memory map still reserves everything the VMM owns
 - [x] Host unit tests for the allocator, page tables, heap, HHDM, IDT, log ring, VMX
       decoder and ACPI parsers, with all four ACPI parsers also checked against the
       target's real tables
 
 Next:
 
-- [ ] VMXON on every core, identity EPT and INIT/SIPI, in M3
+- [ ] VMCS and VMLAUNCH back into the firmware, identity EPT and INIT/SIPI, in M3
 - [ ] VT-d, world switch and dGPU handoff, in M4 to M7
 - [ ] An optional GOP framebuffer console
 
@@ -187,7 +192,7 @@ src/                  the VMM, today the kernel that becomes it, in C23 and NASM
   arch/               IDT, exception reports, per-CPU areas, CPUID/MSR/MMU wrappers
   acpi/               ACPI table walk; MADT, FADT, MCFG and DMAR parsers
   mm/                 frame allocator, page tables, heap, HHDM, PMM
-  vmx/                VMX capability detection, VMCS field encodings
+  vmx/                VMX capability detection, VMCS field encodings, VMXON
   log/                RAM log ring, a debug log that survives crashes
   sanitizers/         in-kernel KASAN and UBSan runtime, asan preset only
 loader/HvBootPkg/     EDK2 package for hvboot.efi, the UEFI loader

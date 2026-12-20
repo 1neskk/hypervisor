@@ -4,7 +4,7 @@
 #include <stdint.h>
 
 #define BOOT_INFO_MAGIC 0x4F464E49544F4F42ULL // BOOTINFO
-#define BOOT_INFO_VERSION 3
+#define BOOT_INFO_VERSION 4 // 4: entered on every CPU with boot services running, and returns
 
 typedef enum {
     boot_mem_type_usable,

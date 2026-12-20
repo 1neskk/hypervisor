@@ -139,6 +139,26 @@ kstatus_t vmx_ctl_value(vmx_ctl_cap_t cap, uint32_t want_1, uint32_t want_0, uin
 // Whether the VMM can use the VMXON region and VMCS layout IA32_VMX_BASIC describes.
 bool vmx_basic_usable(uint64_t basic);
 
+// Whether two CPUs report the same VMX capabilities.
+bool vmx_caps_equal(const vmx_caps_t *a, const vmx_caps_t *b);
+
+// What IA32_FEATURE_CONTROL has to hold before VMXON outside SMX, given what it
+// holds now. Firmware that locked it with VMXON allowed outside SMX leaves
+// nothing to do: the value comes back unchanged. Unlocked, it gets VMXON outside
+// SMX and the lock bit, its other bits kept, and the caller writes it. Locked
+// with VMXON off, only a reset unlocks it: KSTATUS_NOT_SUPPORTED. SDM Vol. 3C,
+// "Enabling and Entering VMX Operation".
+kstatus_t vmx_feature_control_value(uint64_t current, uint64_t *value_out);
+
+// A CR0 or CR4 value with the VMX-fixed bits applied: each bit FIXED0 has at 1
+// is set, each bit FIXED1 has at 0 is cleared, and the rest keep their value.
+// VMXON fails unless CR0 and CR4 hold these, and they can't change while the
+// CPU is in VMX operation (SDM Vol. 3C, "Restrictions on VMX Operation"; SDM
+// Vol. 3D, "VMX-Fixed Bits in CR0" and "VMX-Fixed Bits in CR4").
+static inline uint64_t vmx_cr_value(uint64_t cr, uint64_t fixed0, uint64_t fixed1) {
+    return (cr | fixed0) & fixed1;
+}
+
 // Where a feature's bit lives.
 typedef enum {
     VMX_FEATURE_PIN,        // a pin-based control

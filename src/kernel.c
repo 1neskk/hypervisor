@@ -152,6 +152,20 @@ kstatus_t kernel_init(boot_info_t *boot_info, uint64_t rsp, uint64_t cr3) {
     return KSTATUS_SUCCESS;
 }
 
+// The order matters. The per-CPU area comes first because the IDT's IST gates
+// need its TSS. The IDT comes before the CR3 switch: the IDT still loaded is the
+// firmware's, and the VMM's tables don't map its handlers.
+kstatus_t kernel_init_ap(void) {
+    kstatus_t status = percpu_init_ap();
+    if (kstatus_failed(status)) {
+        return status;
+    }
+
+    exception_load();
+    write_cr3(vmm_pt.root_phys);
+    return KSTATUS_SUCCESS;
+}
+
 // One page of the VMM pool for a page table. pmm() zeroes it, and the page is
 // reachable through the HHDM before anything maps it.
 static kstatus_t vmm_pt_alloc(uint64_t *phys_out) {

@@ -1,5 +1,7 @@
 #include "arch/exception.h"
+#include "arch/cr.h"
 #include "arch/idt.h"
+#include "arch/mmu.h"
 #include "panic.h"
 #include "serial.h"
 
@@ -32,27 +34,9 @@ static const char *const exception_names[EXCEPTION_VECTORS] = {
     [VECTOR_CP]  = "#CP control protection",
 };
 
-static inline uint64_t read_cr0(void) {
-    uint64_t value;
-    __asm__ volatile("mov %%cr0, %0" : "=r"(value));
-    return value;
-}
-
 static inline uint64_t read_cr2(void) {
     uint64_t value;
     __asm__ volatile("mov %%cr2, %0" : "=r"(value));
-    return value;
-}
-
-static inline uint64_t read_cr3(void) {
-    uint64_t value;
-    __asm__ volatile("mov %%cr3, %0" : "=r"(value));
-    return value;
-}
-
-static inline uint64_t read_cr4(void) {
-    uint64_t value;
-    __asm__ volatile("mov %%cr4, %0" : "=r"(value));
     return value;
 }
 
@@ -62,13 +46,16 @@ kstatus_t exception_init(uint16_t code_selector) {
         return status;
     }
 
+    exception_load();
+    return KSTATUS_SUCCESS;
+}
+
+void exception_load(void) {
     idt_ptr_t idt_ptr = {
         .limit = sizeof(idt) - 1,
         .base  = (uint64_t)idt,
     };
     __asm__ volatile("lidt %0" : : "m"(idt_ptr) : "memory", "cc");
-
-    return KSTATUS_SUCCESS;
 }
 
 static void report_page_fault(uint64_t error_code, uint64_t cr2) {

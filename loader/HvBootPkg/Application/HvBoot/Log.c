@@ -21,15 +21,13 @@ STATIC volatile HVLOG_HEADER  *mLog;
 STATIC volatile UINT8         *mLogData;
 
 //
-// The text consoles LogPrint() writes to, found on its first call, and
-// whether it has stopped writing to them (LogStopScreen()).
+// The text consoles LogPrint() writes to, found on its first call.
 //
 #define LOG_MAX_SCREENS  4
 
 STATIC EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL  *mScreens[LOG_MAX_SCREENS];
 STATIC UINTN                            mScreenCount;
 STATIC BOOLEAN                          mScreensFound;
-STATIC BOOLEAN                          mScreenStopped;
 
 /**
   Reserves the debug log ring (HvLog.h) and writes its header. Prefers
@@ -99,13 +97,6 @@ EFI_STATUS LogAllocate(
 
     *Log = Base;
     return EFI_SUCCESS;
-}
-
-VOID LogStopScreen(
-    VOID
-)
-{
-    mScreenStopped = TRUE;
 }
 
 /**
@@ -197,7 +188,7 @@ STATIC VOID LogScreenFlush(
 /**
   Writes Text to the screens, widening it to CHAR16. A text console moves
   down a row on LF but only returns to column 0 on CR, so each "\n" goes out
-  as "\r\n". A no-op after LogStopScreen().
+  as "\r\n".
 
   The console driver may allocate pool while it draws, which can split a
   memory map entry; MEMORY_MAP_SLACK in Handoff.c leaves room for that.
@@ -209,7 +200,7 @@ STATIC VOID LogScreenWrite(
     CHAR16  Chunk[64];
     UINTN   Used;
 
-    if (mScreenStopped || gST == NULL) {
+    if (gST == NULL) {
         return;
     }
 
@@ -282,12 +273,13 @@ STATIC UINTN LogFormat(
     - the log ring, once LogAllocate() has succeeded;
     - serial (COM1), through DEBUG(): DEBUG builds only, filtered by
       PcdDebugPrintErrorLevel;
-    - the screens (LogScreenFind()), until LogStopScreen().
+    - the screens (LogScreenFind()).
 
   The message is formatted once (LogFormat()), so all three get the same
   text. Format takes PrintLib's ASCII specifiers (%a ASCII string, %s CHAR16
-  string, %r EFI_STATUS) and should end in "\n". Safe after
-  ExitBootServices().
+  string, %r EFI_STATUS) and should end in "\n". Boot processor only: the
+  screens are EFI protocols, which an AP may not call (PI Vol. 2,
+  "EFI_MP_SERVICES_PROTOCOL.StartupAllAPs()").
 
   @param[in] Level   DEBUG_ERROR, DEBUG_WARN or DEBUG_INFO.
   @param[in] Format  PrintLib format string.

@@ -7,17 +7,34 @@
   Kernel entry contract:
     - Signature: void kmain (BOOT_INFO *BootInfo), System V AMD64 ABI.
       RDI holds the HHDM virtual address of BOOT_INFO.
-    - Interrupts are disabled and RSP + 8 is 16-byte aligned.
+    - hvboot calls the entry on the boot processor first, then on each
+      application processor through EFI_MP_SERVICES_PROTOCOL.StartupAllAPs(),
+      one processor at a time, with the same BOOT_INFO. Every call returns
+      to hvboot. A kernel that fails halts that processor instead.
+    - Boot services are still running, and nothing calls ExitBootServices().
+    - Interrupts are disabled. Every call runs on the same kernel stack, from
+      its top, with RSP + 8 16-byte aligned. Calls never overlap.
     - CR3 points to the bootloader's page tables, which map:
         * identity:  [0, MaxPhys)                       -> [0, MaxPhys)
         * HHDM:      [HhdmOffset, HhdmOffset + MaxPhys) -> [0, MaxPhys)
         * kernel:    the ELF PT_LOAD segments at their p_vaddr
-      The identity map only exists for the CR3 switch and may be dropped
-      (clear PML4[0..255]) once the kernel is running.
-    - The firmware GDT is still loaded and there is no valid IDT; load
-      your own GDT and IDT first.
+      Every call returns into hvboot's code, which only the identity map
+      holds, so the kernel leaves these tables as they are and loads this
+      CR3 again before it returns.
+    - The firmware's GDT and IDT are loaded; load your own. After the return
+      hvboot restores the firmware's CR3, GDTR, IDTR, segment selectors, TR,
+      IA32_FS_BASE, IA32_GS_BASE, IA32_KERNEL_GS_BASE and RFLAGS. The kernel
+      keeps the System V callee-saved registers. CR0, CR4 and the other MSRs
+      stay as the kernel leaves them, so the processor stays in VMX root
+      operation after the return.
     - Every address stored inside BOOT_INFO is PHYSICAL; add HhdmOffset to
       dereference it.
+    - The memory map is the firmware's, taken before the first call. The
+      firmware and hvboot still use what it lists as BootMemUsable and
+      BootMemBootloaderReclaimable.
+    - Every block hvboot hands over is EfiReservedMemoryType in the
+      firmware's own map, which no OS uses: the kernel, its page tables,
+      BOOT_INFO and its memory map, the stack, the VMM pool and the log ring.
     - [VmmPoolPhys, VmmPoolPhys + VmmPoolSize) is the only memory the kernel
       allocates from. The memory map lists it as BootMemVmmPool.
     - [LogPhys, LogPhys + LogSize) is the log ring (HvLog.h), already
@@ -38,7 +55,7 @@ typedef uint32_t  UINT32;
 #endif
 
 #define BOOT_INFO_MAGIC    0x4F464E49544F4F42ULL  // "BOOTINFO"
-#define BOOT_INFO_VERSION  3
+#define BOOT_INFO_VERSION  4                      // 4: entered on every CPU with boot services running, and returns
 
 typedef enum {
   BootMemUsable,
@@ -46,10 +63,10 @@ typedef enum {
   BootMemAcpiReclaim,
   BootMemAcpiNvs,
   BootMemMmio,
-  BootMemBootloaderReclaimable,   // loader image/pool, reusable once the identity map is gone
+  BootMemBootloaderReclaimable,   // loader image and pool; hvboot keeps running from them
   BootMemKernel,                  // the loaded kernel image
   BootMemPageTables,              // the page tables CR3 points to at entry
-  BootMemBootData,                // BOOT_INFO, this memory map and the initial stack
+  BootMemBootData,                // BOOT_INFO, this memory map and the kernel stack
   BootMemRuntimeServices,         // UEFI runtime services code/data
   BootMemVmmPool,                 // the VMM's memory pool
   BootMemLog                      // the debug log ring (HvLog.h)

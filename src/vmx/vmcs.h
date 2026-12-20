@@ -3,6 +3,7 @@
 
 // VMCS control fields: the bit of each control the VMM reads or sets. The VMX
 // capability MSRs (vmx/caps.h) say which of them a CPU lets software set.
+// Then the encodings of the VMCS fields the VMM reads or writes.
 
 // Pin-based VM-execution controls (32 bits): asynchronous events.
 // SDM Vol. 3C, "Pin-Based VM-Execution Controls".
@@ -90,6 +91,10 @@
 #define VMX_ENTRY_LOAD_PAT              (1u << 14)
 #define VMX_ENTRY_LOAD_EFER             (1u << 15)
 #define VMX_ENTRY_LOAD_CET_STATE        (1u << 20)
+
+// VMCS field encodings, the operand VMREAD and VMWRITE take.
+// SDM Vol. 3D, "32-Bit Read-Only Data Fields".
+#define VMCS_VM_INSTRUCTION_ERROR 0x00004400u // why the last VMfailValid failed; SDM Vol. 3C, "VM-Instruction Error Numbers"
 
 // The default1 class of each control word: controls the first VMX CPUs fixed to
 // 1. On a CPU whose IA32_VMX_BASIC reports the TRUE capability MSRs, some of

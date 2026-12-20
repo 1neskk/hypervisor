@@ -32,6 +32,9 @@ typedef struct percpu {
     // percpu_init() ran; 0 on the boot CPU until then.
     uint32_t index;
     uint32_t apic_id;
+    // Physical address of this CPU's VMXON region, nonzero once the CPU is in
+    // VMX root operation (vmm_cpu_on()).
+    uint64_t vmxon_phys;
     gdt_t gdt;
     tss64_t tss;
     // IST stacks, top of each in the TSS. There are no guard pages: the HHDM
@@ -46,7 +49,7 @@ _Static_assert(offsetof(percpu_t, ist_df) == PAGE_SIZE, "GDT and TSS fit the are
 _Static_assert(sizeof(percpu_t) % PAGE_SIZE == 0, "areas are whole pages");
 
 // This CPU's area. Valid once the CPU loaded it: percpu_init_boot() on the boot
-// CPU. volatile because the compiler doesn't know a WRMSR moves what GS:0 reads.
+// CPU, percpu_init_ap() on the others. volatile because the compiler doesn't know a WRMSR moves what GS:0 reads.
 static inline percpu_t *this_cpu(void) {
     percpu_t *self;
     __asm__ volatile("mov %%gs:0, %0" : "=r"(self) : : "memory");
@@ -63,5 +66,16 @@ kstatus_t percpu_init_boot(void);
 // each AP loads its own when it starts. Runs once, on the boot CPU, after
 // acpi_init().
 kstatus_t percpu_init(const acpi_platform_t *platform, heap_t *heap);
+
+// Loads the area percpu_init() prepared for this AP, found by its APIC ID, and
+// checks the CPU uses it. Runs once on each AP, before the AP loads the IDT.
+kstatus_t percpu_init_ap(void);
+
+// How many areas percpu_init() prepared, one per usable MADT processor; 0
+// before it ran.
+uint32_t percpu_count(void);
+
+// Processor `index`'s area, for index < percpu_count().
+percpu_t *percpu_get(uint32_t index);
 
 #endif // ARCH_PERCPU_H

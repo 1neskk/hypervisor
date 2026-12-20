@@ -1,9 +1,14 @@
 #include "vmx/vmm.h"
 #include "arch/cpuid.h"
+#include "arch/cr.h"
 #include "arch/msr.h"
+#include "arch/percpu.h"
 #include "mem.h"
+#include "mm/hhdm.h"
+#include "mm/pmm.h"
 #include "serial.h"
 #include "vmx/caps.h"
+#include "vmx/instr.h"
 
 // The boot CPU's VMX capabilities. Every core should report the same.
 static vmx_caps_t vmx_caps;
@@ -36,17 +41,17 @@ static kstatus_t check_feature_control(void) {
     uint64_t feature_control = rdmsr(IA32_FEATURE_CONTROL);
     kv("[vmx] IA32_FEATURE_CONTROL  ", feature_control);
 
-    if ((feature_control & IA32_FEATURE_CONTROL_LOCK) == 0) {
-        puts("[vmx] IA32_FEATURE_CONTROL is unlocked: VMXON setup must enable VMXON and lock it.\n");
-        return KSTATUS_SUCCESS;
-    }
-
-    if ((feature_control & IA32_FEATURE_CONTROL_VMXON_OUTSIDE_SMX) == 0) {
+    uint64_t wanted;
+    if (kstatus_failed(vmx_feature_control_value(feature_control, &wanted))) {
         puts("[vmx] ERROR: Firmware locked VMXON off. Enable VT-x in firmware setup.\n");
         return KSTATUS_NOT_SUPPORTED;
     }
 
-    puts("[vmx] Firmware enabled VMXON outside SMX and locked it.\n");
+    if (wanted != feature_control) {
+        puts("[vmx] IA32_FEATURE_CONTROL is unlocked: each processor enables VMXON and locks it before VMXON.\n");
+    } else {
+        puts("[vmx] Firmware enabled VMXON outside SMX and locked it.\n");
+    }
     return KSTATUS_SUCCESS;
 }
 
@@ -126,5 +131,84 @@ kstatus_t vmm_init(void) {
     }
 
     puts("[vmx] The CPU has every VMX feature the design requires.\n");
+    return KSTATUS_SUCCESS;
+}
+
+static void put_cpu(const percpu_t *cpu) {
+    puts("processor ");
+    putdec(cpu->index);
+    puts(", APIC ID ");
+    putdec(cpu->apic_id);
+}
+
+kstatus_t vmm_cpu_on(void) {
+    percpu_t *cpu = this_cpu();
+
+    kstatus_t status = check_cpu();
+    if (kstatus_failed(status)) {
+        return status;
+    }
+
+    // Firmware sets IA32_FEATURE_CONTROL on every core, but each core has its
+    // own copy, so each one checks its own.
+    uint64_t feature_control = rdmsr(IA32_FEATURE_CONTROL);
+    uint64_t wanted;
+    status = vmx_feature_control_value(feature_control, &wanted);
+    if (kstatus_failed(status)) {
+        puts("[vmx] ERROR: Firmware locked VMXON off on ");
+        put_cpu(cpu);
+        puts(".\n");
+        return status;
+    }
+    if (wanted != feature_control) {
+        wrmsr(IA32_FEATURE_CONTROL, wanted); // the lock holds until the next reset
+    }
+
+    vmx_caps_t caps;
+    status = vmx_caps_read(&caps, rdmsr);
+    if (kstatus_failed(status)) {
+        return status;
+    }
+    if (vmx_caps_missing(&caps)) {
+        puts("[vmx] ERROR: Required VMX features are missing on ");
+        put_cpu(cpu);
+        puts(".\n");
+        return KSTATUS_NOT_SUPPORTED;
+    }
+    // The design assumes every core has the same VMX features, P-cores and
+    // E-cores alike, and builds one set of controls from the boot CPU's.
+    if (!vmx_caps_equal(&caps, &vmx_caps)) {
+        puts("[vmx] WARNING: The VMX capabilities of ");
+        put_cpu(cpu);
+        puts(" differ from the boot CPU's.\n");
+    }
+
+    write_cr0(vmx_cr_value(read_cr0(), caps.cr0_fixed0, caps.cr0_fixed1));
+    write_cr4(vmx_cr_value(read_cr4() | CR4_VMXE, caps.cr4_fixed0, caps.cr4_fixed1));
+
+    uint64_t region_phys;
+    status = pmm_alloc(1, PAGE_SIZE, &region_phys);
+    if (kstatus_failed(status)) {
+        puts("[vmx] ERROR: No memory for the VMXON region.\n");
+        return status;
+    }
+
+    *(volatile uint32_t *)phys_to_virt(region_phys) = vmx_basic_revision(caps.basic);
+
+    status = vmx_vmxon(region_phys);
+    if (kstatus_failed(status)) {
+        puts("[vmx] ERROR: ");
+        put_cpu(cpu);
+        puts(" is not in VMX root operation.\n");
+        pmm_free(region_phys, 1);
+        return status;
+    }
+    cpu->vmxon_phys = region_phys;
+
+    puts("[vmx] ");
+    put_cpu(cpu);
+    puts(": VMX root operation, VMXON region at ");
+    puthex(region_phys);
+    puts("\n");
     return KSTATUS_SUCCESS;
 }

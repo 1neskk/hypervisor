@@ -43,6 +43,11 @@ _Static_assert(offsetof(exception_frame_t, rip)         == 17 * 8, "CPU frame of
 // Builds the IDT and loads it with LIDT.
 kstatus_t exception_init(uint16_t code_selector);
 
+// Loads the IDT exception_init() built on this CPU. Every CPU shares the one
+// table: its gates name the same code selector in every per-CPU GDT, and their
+// IST slots index into whichever TSS the CPU has loaded.
+void exception_load(void);
+
 // Called by exception_entry.asm with the interrupted state.
 void exception_dispatch(exception_frame_t *frame);
 

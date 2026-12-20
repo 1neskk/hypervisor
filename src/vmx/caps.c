@@ -1,4 +1,5 @@
 #include "vmx/caps.h"
+#include "arch/msr.h"
 #include "mm/page.h"
 #include "vmx/vmcs.h"
 
@@ -69,6 +70,42 @@ bool vmx_basic_usable(uint64_t basic) {
     return size != 0 && size <= PAGE_SIZE
            && vmx_basic_mem_type(basic) == VMX_MEM_TYPE_WB
            && (basic & VMX_BASIC_PHYS_ADDR_32) == 0;
+}
+
+static bool ctl_cap_equal(vmx_ctl_cap_t a, vmx_ctl_cap_t b) {
+    return a.must_be_1 == b.must_be_1 && a.may_be_1 == b.may_be_1 && a.default1 == b.default1;
+}
+
+// Field by field: the struct has padding, which memcmp would compare too.
+bool vmx_caps_equal(const vmx_caps_t *a, const vmx_caps_t *b) {
+    return a->basic == b->basic
+           && ctl_cap_equal(a->pinbased, b->pinbased)
+           && ctl_cap_equal(a->procbased, b->procbased)
+           && ctl_cap_equal(a->procbased2, b->procbased2)
+           && a->procbased3 == b->procbased3
+           && ctl_cap_equal(a->exit, b->exit)
+           && ctl_cap_equal(a->entry, b->entry)
+           && a->misc == b->misc
+           && a->cr0_fixed0 == b->cr0_fixed0 && a->cr0_fixed1 == b->cr0_fixed1
+           && a->cr4_fixed0 == b->cr4_fixed0 && a->cr4_fixed1 == b->cr4_fixed1
+           && a->ept_vpid_cap == b->ept_vpid_cap
+           && a->vmfunc == b->vmfunc;
+}
+
+kstatus_t vmx_feature_control_value(uint64_t current, uint64_t *value_out) {
+    if (!value_out) {
+        return KSTATUS_INVALID_ARGUMENT;
+    }
+
+    if ((current & IA32_FEATURE_CONTROL_LOCK) == 0) {
+        *value_out = current | IA32_FEATURE_CONTROL_LOCK | IA32_FEATURE_CONTROL_VMXON_OUTSIDE_SMX;
+        return KSTATUS_SUCCESS;
+    }
+    if ((current & IA32_FEATURE_CONTROL_VMXON_OUTSIDE_SMX) == 0) {
+        return KSTATUS_NOT_SUPPORTED;
+    }
+    *value_out = current;
+    return KSTATUS_SUCCESS;
 }
 
 // The VMX features docs/architecture.md relies on. A required feature is one

@@ -54,6 +54,8 @@ extern bool check_long_mode(void);
 extern void load_tss(uint16_t tss_selector);
 
 kstatus_t kernel_init(boot_info_t *boot_info, uint64_t rsp, uint64_t cr3);
+
+kstatus_t kernel_init_ap(void);
 kstatus_t write_tss(tss_desc_t* tss_desc, uint64_t tss_addr);
 
 #endif // KERNEL_H

@@ -9,8 +9,8 @@
 
 //
 // Extra descriptors reserved on top of the current map size: the boot data
-// allocations below, and whatever runs before ExitBootServices(), split a
-// few more regions.
+// allocations below, and whatever runs before HandoffFill() takes the map,
+// split a few more regions.
 //
 #define MEMORY_MAP_SLACK  32
 
@@ -132,14 +132,15 @@ EFI_STATUS VmmPoolAllocate(
 }
 
 /**
-  Allocates everything the handoff writes after ExitBootServices(): the
-  BOOT_INFO and its memory-map array (one block), the kernel stack, and a
-  buffer for the final UEFI memory map. The kernel's map lists the first two
-  as BootMemBootData.
+  Allocates everything the handoff needs: the BOOT_INFO and its memory-map
+  array (one block), the kernel stack, and a buffer for the UEFI memory map
+  that HandoffFill() translates. The kernel's map lists the first two as
+  BootMemBootData.
 
-  Nothing may be allocated between this call and ExitAndJump(). The console
-  pool LogPrint() can use while it draws on screen is covered by
-  MEMORY_MAP_SLACK.
+  BOOT_INFO's map has room for the map as it is now plus MEMORY_MAP_SLACK
+  descriptors, which covers the console pool LogPrint() can use while it
+  draws on screen. Allocate nothing else between this call and
+  HandoffFill().
 **/
 EFI_STATUS HandoffAllocate(
     OUT HANDOFF  *Handoff
@@ -240,8 +241,7 @@ STATIC UINT32 TranslateMemoryType(
   more than about 3 GiB lists the RAM above 4 GiB before the PCIe ECAM and
   flash windows below it. The kernel requires an ascending map.
 
-  Insertion sort: the map is short and nearly sorted. Runs after
-  ExitBootServices(), so it must not call any boot service.
+  Insertion sort: the map is short and nearly sorted.
 **/
 STATIC VOID SortMemoryMap(
     IN OUT EFI_MEMORY_DESCRIPTOR  *Map,
@@ -322,7 +322,6 @@ STATIC BOOLEAN AppendRegion(
   Converts the UEFI memory map into BOOT_MEMORY_REGIONs, merging adjacent
   regions of the same type. hvboot's own blocks (BlockList()) sit inside
   HVBOOT_MEM_TYPE descriptors; each gets the type it was allocated for.
-  Runs after ExitBootServices(), so it must not call any boot service.
 
   @return The number of regions written.
 **/
@@ -403,15 +402,13 @@ STATIC UINTN TranslateMemoryMap(
 }
 
 /**
-  Exits boot services, fills in BOOT_INFO and jumps to the kernel.
-
-  @return Only returns if ExitBootServices() failed.
+  Fills in BOOT_INFO from a snapshot of the UEFI memory map. Boot services
+  keep running: the kernel returns to hvboot on every processor (BootInfo.h,
+  "Kernel entry contract").
 **/
-EFI_STATUS ExitAndJump(
-    IN EFI_HANDLE              ImageHandle,
+EFI_STATUS HandoffFill(
     IN HANDOFF                 *Handoff,
     IN CONST LOADED_KERNEL     *Kernel,
-    IN UINT64                  *Pml4,
     IN CONST BOOT_FRAMEBUFFER  *Framebuffer,
     IN UINT64                  AcpiRsdp,
     IN EFI_PHYSICAL_ADDRESS    VmmPool,
@@ -419,48 +416,18 @@ EFI_STATUS ExitAndJump(
 )
 {
     EFI_STATUS  Status;
-    UINTN       Attempt;
     UINTN       MapSize;
     UINTN       MapKey;
     UINTN       DescriptorSize;
     UINT32      DescriptorVersion;
     BOOT_INFO   *BootInfo;
 
-    LogPrint (DEBUG_INFO, "Exiting boot services.\n");
-
-    //
-    // ExitBootServices() fails with EFI_INVALID_PARAMETER if the map changed
-    // since GetMemoryMap(); after a failure only these two calls are allowed.
-    //
-    Status = EFI_INVALID_PARAMETER;
-    for (Attempt = 0; Attempt < 3 && EFI_ERROR (Status); Attempt++) {
-        MapSize = Handoff->EfiMapCapacity;
-        Status = gBS->GetMemoryMap (&MapSize, Handoff->EfiMap, &MapKey, &DescriptorSize, &DescriptorVersion);
-        if (EFI_ERROR (Status)) {
-            return Status;
-        }
-
-        LogStopScreen ();
-        LogPrint (
-            DEBUG_INFO,
-            "Memory map %Lu bytes, key %Lx; calling ExitBootServices().\n",
-            (UINT64)MapSize,
-            (UINT64)MapKey
-        );
-
-        Status = gBS->ExitBootServices (ImageHandle, MapKey);
-        LogPrint (EFI_ERROR (Status) ? DEBUG_WARN : DEBUG_INFO, "ExitBootServices(): %r\n", Status);
-    }
-
+    MapSize = Handoff->EfiMapCapacity;
+    Status = gBS->GetMemoryMap (&MapSize, Handoff->EfiMap, &MapKey, &DescriptorSize, &DescriptorVersion);
     if (EFI_ERROR (Status)) {
         return Status;
     }
 
-    //
-    // Boot services are gone: no gBS, no ConOut, no allocations from here on.
-    // LogPrint() still reaches serial, which DEBUG() drives directly, and the
-    // ring, which is plain RAM.
-    //
     BootInfo = Handoff->BootInfo;
 
     BootInfo->Magic = BOOT_INFO_MAGIC;
@@ -488,19 +455,100 @@ EFI_STATUS ExitAndJump(
 
     LogPrint (
         DEBUG_INFO,
-        "Boot services exited, %Lu memory regions, jumping to %Lx.\n",
-        BootInfo->MemoryMapCount,
-        Kernel->Entry
+        "BootInfo filled from a %Lu-byte memory map, %Lu regions.\n",
+        (UINT64)MapSize,
+        BootInfo->MemoryMapCount
     );
 
-    JumpToKernel (
-        (UINT64)(UINTN)Pml4,
-        Kernel->Entry,
-        HHDM_BASE + Handoff->StackTop,
-        HHDM_BASE + (UINT64)(UINTN)BootInfo
-    );
+    return EFI_SUCCESS;
+}
 
-    // JumpToKernel() never returns.
-    CpuDeadLoop ();
-    return EFI_ABORTED;
+/**
+  Checks, in a fresh UEFI memory map, that every block hvboot handed to the
+  kernel (BlockList()) is still wholly EfiReservedMemoryType. That map is the
+  one the OS the firmware boots next gets, and reserved memory is the type
+  no OS uses (UEFI 2.10, "Memory Type Usage after ExitBootServices()").
+
+  A block may span several reserved descriptors, so each block counts the
+  reserved bytes it overlaps; descriptors never overlap each other.
+
+  @retval EFI_SUCCESS        Every block is reserved.
+  @retval EFI_NOT_FOUND      Some block is not; the log names each one.
+**/
+EFI_STATUS CheckBlocksReserved(
+    VOID
+)
+{
+    EFI_STATUS             Status;
+    EFI_MEMORY_DESCRIPTOR  *Map;
+    EFI_MEMORY_DESCRIPTOR  *Descriptor;
+    UINTN                  MapSize;
+    UINTN                  DescriptorSize;
+    UINTN                  Offset;
+    CONST HVBOOT_BLOCK     *Blocks;
+    UINTN                  BlockCount;
+    UINTN                  Index;
+    UINT64                 BlockEnd;
+    UINT64                 Start;
+    UINT64                 End;
+    UINT64                 Reserved;
+    UINT64                 Total;
+    BOOLEAN                AllReserved;
+
+    Status = GetMemoryMapCopy (&Map, &MapSize, &DescriptorSize);
+    if (EFI_ERROR (Status)) {
+        LogPrint (DEBUG_ERROR, "Could not read the memory map to check reserved memory: %r\n", Status);
+        return Status;
+    }
+
+    Blocks = BlockList (&BlockCount);
+    Total = 0;
+    AllReserved = TRUE;
+
+    for (Index = 0; Index < BlockCount; Index++) {
+        BlockEnd = Blocks[Index].Base + Blocks[Index].Length;
+        Reserved = 0;
+
+        for (Offset = 0; Offset + DescriptorSize <= MapSize; Offset += DescriptorSize) {
+            Descriptor = (EFI_MEMORY_DESCRIPTOR *)((UINT8 *)Map + Offset);
+            if (Descriptor->Type != EfiReservedMemoryType) {
+                continue;
+            }
+
+            Start = MAX (Blocks[Index].Base, Descriptor->PhysicalStart);
+            End = MIN (BlockEnd, Descriptor->PhysicalStart + EFI_PAGES_TO_SIZE ((UINTN)Descriptor->NumberOfPages));
+            if (Start < End) {
+                Reserved += End - Start;
+            }
+        }
+
+        if (Reserved != Blocks[Index].Length) {
+            LogPrint (
+                DEBUG_ERROR,
+                "Block %Lx-%Lx (type %u) is only %Lu of %Lu KiB reserved in the firmware memory map.\n",
+                Blocks[Index].Base,
+                BlockEnd,
+                (UINT32)Blocks[Index].Type,
+                Reserved / SIZE_1KB,
+                Blocks[Index].Length / SIZE_1KB
+            );
+            AllReserved = FALSE;
+        }
+
+        Total += Blocks[Index].Length;
+    }
+
+    FreePool (Map);
+
+    if (!AllReserved) {
+        return EFI_NOT_FOUND;
+    }
+
+    LogPrint (
+        DEBUG_INFO,
+        "Firmware memory map still reserves all %Lu blocks (%Lu KiB) handed to the VMM.\n",
+        (UINT64)BlockCount,
+        Total / SIZE_1KB
+    );
+    return EFI_SUCCESS;
 }

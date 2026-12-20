@@ -17,6 +17,7 @@
   Handoff.c
   Memory.c
   Log.c
+  Mp.c
 
 [Sources.X64]
   X64/Trampoline.nasm
@@ -41,6 +42,7 @@
   gEfiSimpleFileSystemProtocolGuid
   gEfiGraphicsOutputProtocolGuid
   gEfiSimpleTextOutProtocolGuid
+  gEfiMpServiceProtocolGuid
 
 [Guids]
   gEfiAcpi20TableGuid

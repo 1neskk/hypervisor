@@ -6,7 +6,7 @@ This file guides AI coding agents that work in this repository.
 
 A bare-metal Intel VT-x type-1 hypervisor in C23 and NASM. The end goal is a VMM that holds Windows and Arch Linux on one PC and runs one at a time. It switches every core between them on a hotkey and lends the NVIDIA dGPU from Windows to Linux. [`docs/architecture.md`](docs/architecture.md) is the design. Read the sections your task touches before you change code.
 
-**Current stage: M2, discovery and per-CPU state, is done. Its exit test passes in QEMU and on the target machine. M3 is next.** M1, kernel foundations, is done and has run on the target machine. The EDK2 loader in `loader/HvBootPkg` builds `hvboot.efi`, which boots `kernel.elf`. The kernel programs the COM1 UART, attaches the RAM log ring and validates `boot_info`. It loads the boot CPU's per-CPU area, which holds that CPU's own GDT, TSS and IST stacks, and points GS base at it. It installs an IDT whose exception handlers report on serial and halt. It sets up the physical frame allocator over the VMM pool that the loader reserves. It builds the VMM's own four-level page tables, which map the HHDM window and the kernel image and nothing identity-mapped, and switches CR3 to them. It then brings up a first-fit kernel heap out of the pool. For M2 it follows the RSDP and XSDT to the MADT, FADT, MCFG and DMAR, parses them and prints what it keeps. It prepares a per-CPU area for every processor the MADT lists, then checks and reports the boot CPU's VMX capabilities. There is no VMXON, EPT, SMP or VT-d code yet. The milestone list and each milestone's exit test are under Roadmap in the architecture doc.
+**Current stage: M3, boot-time takeover with one guest, is in progress. Its first slice, reserved memory and VMXON on every core, passes in QEMU and has not yet run on the target.** M2, discovery and per-CPU state, is done, and its exit test passes in QEMU and on the target machine. M1, kernel foundations, is done and has run on the target machine. The EDK2 loader in `loader/HvBootPkg` builds `hvboot.efi`, which boots `kernel.elf`. The kernel programs the COM1 UART, attaches the RAM log ring and validates `boot_info`. It loads the boot CPU's per-CPU area, which holds that CPU's own GDT, TSS and IST stacks, and points GS base at it. It installs an IDT whose exception handlers report on serial and halt. It sets up the physical frame allocator over the VMM pool that the loader reserves. It builds the VMM's own four-level page tables, which map the HHDM window and the kernel image and nothing identity-mapped, and switches CR3 to them. It then brings up a first-fit kernel heap out of the pool. For M2 it follows the RSDP and XSDT to the MADT, FADT, MCFG and DMAR, parses them and prints what it keeps. It prepares a per-CPU area for every processor the MADT lists, then checks and reports the boot CPU's VMX capabilities. For M3, hvboot no longer calls `ExitBootServices()`. It enters the kernel on the boot CPU, then on each AP through MP Services, one CPU at a time, and every call returns to hvboot. Each CPU loads its own per-CPU area, the IDT and the VMM's page tables, then runs VMXON with its own VMXON region. hvboot then checks that the firmware's memory map still reserves every block it handed over, and halts. There is no VMCS, VMLAUNCH, EPT or VT-d code yet. The milestone list and each milestone's exit test are under Roadmap in the architecture doc.
 
 The design targets one machine, an i7-12700K with 8 P-cores, 4 E-cores, 20 threads and a UHD 770 iGPU, on an ASUS TUF B760M-PLUS WIFI II board, with an NVIDIA dGPU, one NVMe drive for Windows, one for Arch, and two monitors.
 
@@ -25,7 +25,7 @@ The design targets one machine, an i7-12700K with 8 P-cores, 4 E-cores, 20 threa
 
 ```
 src/                  VMM, today the kernel that becomes it, in freestanding C23 and NASM
-  main.c              kmain: loader entry, inits the UART, runs .init_array constructors, calls kernel_init
+  main.c              kmain: loader entry on every CPU; the first call inits the UART, runs .init_array constructors and kernel_init, then each CPU runs VMXON
   kernel.c, kernel.h  kernel_init: boot_info checks, then each subsystem's init in order; GDT and TSS descriptor types, write_tss
   panic.c, panic.h    panic() and halt_forever()
   boot_info.h         ABI between the loader and the kernel, versioned
@@ -39,6 +39,7 @@ src/                  VMM, today the kernel that becomes it, in freestanding C23
   arch/cpuid.h        CPUID wrapper and the leaves and feature bits the VMM reads
   arch/msr.h          RDMSR/WRMSR wrappers and the MSR indices the VMM reads
   arch/mmu.h          CR3 load and INVLPG
+  arch/cr.h           CR0 and CR4 accessors, CR4.VMXE
   log/hvlog.*         RAM log ring that every serial byte also goes to, kept across resets (host-tested)
   acpi/tables.*       RSDP, XSDT/RSDT and lookup by signature, through a caller's map function (host-tested)
   acpi/madt.*         MADT parser: usable processors, IOAPICs, local APIC address (host-tested)
@@ -52,9 +53,10 @@ src/                  VMM, today the kernel that becomes it, in freestanding C23
   mm/pmm.*            the kernel's allocator over the boot_info VMM pool: zeroes frames, panics on bad frees
   mm/pagetable.*      four-level page tables: map, unmap, translate; the shape the EPT will take (host-tested)
   mm/heap.*           first-fit kernel heap over one region of the pool (host-tested)
-  vmx/vmcs.h          VMCS control bits the VMM reads or sets
+  vmx/vmcs.h          VMCS control bits and field encodings the VMM reads or sets
+  vmx/instr.h         one wrapper per VMX instruction, each checking VMfailInvalid and VMfailValid
   vmx/caps.*          VMX capability MSR decoder, the features the design needs, vmx_ctl_value() (host-tested)
-  vmx/vmm.*           vmm_init: vendor, VMX and IA32_FEATURE_CONTROL checks, the VMX capability report
+  vmx/vmm.*           vmm_init: vendor, VMX and IA32_FEATURE_CONTROL checks, the VMX capability report; vmm_cpu_on: VMXON on one CPU
   sanitizers/         in-kernel KASAN and UBSan runtime, asan preset only
 tests/                host unit tests, built with the system compiler and libc under ASan and UBSan
 tests/fixtures/       firmware tables dumped from the target, loaded with #embed
@@ -110,7 +112,7 @@ A change is done when all of these hold:
 Running in QEMU:
 
 - The README command copies `build/loader/hvboot.efi` to `esp/EFI/BOOT/BOOTX64.efi` and the kernel to `esp/kernel.elf`, serves `esp/` as a FAT drive, and boots it with OVMF under KVM. Add `-s -S` to wait for gdb on port 1234. The owner's gitignored `qemu/run*.sh` scripts pass `-s -S`, so don't run them unattended.
-- To boot unattended, stage the ESP and a copy of `OVMF_VARS` in a scratch directory. Swap `-serial stdio` for `-serial file:serial.log -display none -monitor none`, add `-d int,cpu_reset -D qemu.log`, and run QEMU under `timeout` with stdin from `/dev/null`. After `[kernel] SUCCESS` the kernel halts forever, so exit status 124 from `timeout` is the normal ending. QEMU logs two "CPU Reset" lines per CPU at power-on, and they are not triple faults. Arch's OVMF is at `/usr/share/edk2/x64/OVMF_CODE.4m.fd` and `OVMF_VARS.4m.fd`.
+- To boot unattended, stage the ESP and a copy of `OVMF_VARS` in a scratch directory. Swap `-serial stdio` for `-serial file:serial.log -display none -monitor none`, add `-d int,cpu_reset -D qemu.log`, and run QEMU under `timeout` with stdin from `/dev/null`. After `[kernel] SUCCESS` the kernel returns to hvboot, which prints its last lines and halts forever, so exit status 124 from `timeout` is the normal ending. QEMU logs two "CPU Reset" lines per CPU at power-on, and they are not triple faults. Arch's OVMF is at `/usr/share/edk2/x64/OVMF_CODE.4m.fd` and `OVMF_VARS.4m.fd`.
 - QEMU's software CPU, TCG, has no VMX. Anything from VMXON onward needs `-accel kvm -cpu host` on a host with nested virtualization. Nested virtualization is on when `/sys/module/kvm_intel/parameters/nested` reads `Y`.
 - For ACPI and SMP work, `-smp 20` matches the target's thread count. For VT-d work, add `-machine q35,kernel-irqchip=split -device intel-iommu,intremap=on`. QEMU then also publishes a DMAR table.
 - When VM entry fails with invalid guest state, Bochs reports which check failed.
@@ -140,6 +142,7 @@ Match the existing code:
 - **NASM:** `bits 64`, one routine per global symbol, the System V AMD64 ABI for anything callable from C, and comments on register use. End every `.asm` file with `section .note.GNU-stack noalloc noexec nowrite progbits`.
 - **No floating point or SIMD in the VMM.** Exit handlers run on top of the guest's live FPU and SIMD state, and only the world switch saves and restores it. The build passes `-mgeneral-regs-only`, so keep it, and use `rep movsb` for bulk copies.
 - **Interrupts:** keep them disabled in VMX root, and in the kernel until the IDT and its handlers exist. Never `sti` in root mode.
+- **Concurrency:** hvboot enters the kernel on one CPU at a time, on one shared stack, so kernel code takes no locks yet. Code that runs on two CPUs at once needs its own stack per CPU and locking first.
 - **Per-CPU state:** keep it in `percpu_t`, the per-CPU area in `src/arch/percpu.h`, never in globals. `this_cpu()` reaches the running CPU's area through GS base. Each CPU's GDT, TSS and IST stacks are already in its area.
 - **Memory:** don't allocate dynamically before the frame allocator exists. After that, allocate from the VMM heap in loader-reserved memory.
 - **Logging:** log to serial only, with a `[subsystem]` prefix. Print addresses and register values in hex with `puthex` or `kv`, and counts and indices in decimal with `putdec`. Log nothing on the VM-exit fast path unless a debug flag enables it.

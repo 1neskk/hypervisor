@@ -93,6 +93,17 @@ typedef struct {
 } HANDOFF;
 
 //
+// EnterKernel()'s arguments, the same on every processor (BootInfo.h,
+// "Kernel entry contract").
+//
+typedef struct {
+    UINT64                  Cr3;            // the page tables Paging.c built
+    UINT64                  Entry;          // virtual
+    UINT64                  StackTop;       // HHDM address of the one kernel stack
+    UINT64                  BootInfo;       // HHDM address of BOOT_INFO
+} KERNEL_ENTRY;
+
+//
 // File.c
 //
 EFI_STATUS LoadKernelFile(
@@ -178,15 +189,24 @@ EFI_STATUS HandoffAllocate(
     OUT HANDOFF  *Handoff
 );
 
-EFI_STATUS ExitAndJump(
-    IN EFI_HANDLE              ImageHandle,
+EFI_STATUS HandoffFill(
     IN HANDOFF                 *Handoff,
     IN CONST LOADED_KERNEL     *Kernel,
-    IN UINT64                  *Pml4,
     IN CONST BOOT_FRAMEBUFFER  *Framebuffer,
     IN UINT64                  AcpiRsdp,
     IN EFI_PHYSICAL_ADDRESS    VmmPool,
     IN EFI_PHYSICAL_ADDRESS    Log
+);
+
+EFI_STATUS CheckBlocksReserved(
+    VOID
+);
+
+//
+// Mp.c
+//
+EFI_STATUS MpEnterKernel(
+    IN KERNEL_ENTRY  *Entry
 );
 
 //
@@ -195,10 +215,6 @@ EFI_STATUS ExitAndJump(
 EFI_STATUS LogAllocate(
     OUT EFI_PHYSICAL_ADDRESS  *Log,
     OUT BOOLEAN               *Kept
-);
-
-VOID LogStopScreen(
-    VOID
 );
 
 VOID EFIAPI LogPrint(
@@ -210,7 +226,7 @@ VOID EFIAPI LogPrint(
 //
 // X64/Trampoline.nasm
 //
-VOID EFIAPI JumpToKernel(
+VOID EFIAPI EnterKernel(
     IN UINT64  Cr3,
     IN UINT64  Entry,
     IN UINT64  StackTop,

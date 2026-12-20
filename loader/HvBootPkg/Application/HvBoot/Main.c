@@ -21,6 +21,7 @@ EFI_STATUS EFIAPI UefiMain(
     UINT64            MaxPhys;
     UINT64            *Pml4;
     HANDOFF           Handoff;
+    KERNEL_ENTRY      Entry;
     EFI_PHYSICAL_ADDRESS  VmmPool;
     EFI_PHYSICAL_ADDRESS  Log;
     BOOLEAN               LogKept;
@@ -95,16 +96,44 @@ EFI_STATUS EFIAPI UefiMain(
         return Status;
     }
 
-    // Must be the last allocation before ExitBootServices().
+    // Must be the last allocation before HandoffFill() takes the memory map.
     Status = HandoffAllocate (&Handoff);
     if (EFI_ERROR (Status)) {
         LogPrint (DEBUG_ERROR, "Failed to allocate the boot data: %r\n", Status);
         return Status;
     }
 
-    Status = ExitAndJump (ImageHandle, &Handoff, &Kernel, Pml4, &Framebuffer, AcpiRsdp, VmmPool, Log);
+    Status = HandoffFill (&Handoff, &Kernel, &Framebuffer, AcpiRsdp, VmmPool, Log);
+    if (EFI_ERROR (Status)) {
+        LogPrint (DEBUG_ERROR, "Failed to fill in BOOT_INFO: %r\n", Status);
+        return Status;
+    }
 
-    // Only reached if ExitBootServices() failed.
-    LogPrint (DEBUG_ERROR, "Handoff failed: %r\n", Status);
-    return Status;
+    Entry.Cr3 = (UINT64)(UINTN)Pml4;
+    Entry.Entry = Kernel.Entry;
+    Entry.StackTop = HHDM_BASE + Handoff.StackTop;
+    Entry.BootInfo = HHDM_BASE + (UINT64)(UINTN)Handoff.BootInfo;
+
+    LogPrint (DEBUG_INFO, "Entering the kernel at %Lx on the boot processor.\n", Entry.Entry);
+    EnterKernel (Entry.Cr3, Entry.Entry, Entry.StackTop, Entry.BootInfo);
+    LogPrint (DEBUG_INFO, "The kernel returned on the boot processor.\n");
+
+    //
+    // The boot processor is in VMX root operation from here on, so hvboot
+    // never returns. The boot manager would boot the next option, and an OS
+    // could not start the APs, which VMX root operation leaves deaf to INIT.
+    //
+    Status = MpEnterKernel (&Entry);
+    if (!EFI_ERROR (Status)) {
+        Status = CheckBlocksReserved ();
+    }
+
+    if (!EFI_ERROR (Status)) {
+        LogPrint (DEBUG_INFO, "Nothing to launch yet: halting here instead of returning to the boot manager.\n");
+    } else {
+        LogPrint (DEBUG_ERROR, "Halting here instead of returning to the boot manager.\n");
+    }
+
+    CpuDeadLoop ();
+    return EFI_ABORTED;
 }

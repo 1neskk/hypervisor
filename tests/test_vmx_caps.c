@@ -2,6 +2,7 @@
 #include <stddef.h>
 #include <string.h>
 #include "test.h"
+#include "arch/msr.h"
 #include "vmx/caps.h"
 #include "vmx/vmcs.h"
 
@@ -348,6 +349,75 @@ static void test_feature_table(void) {
     }
 }
 
+// Two reads of one CPU are equal, and a change in any one field, first or last
+// included, tells them apart.
+static void test_caps_equal(void) {
+    vmx_caps_t a, b;
+    use_msrs(full_cpu, ARRAY_LEN(full_cpu));
+    CHECK_EQ(vmx_caps_read(&a, fake_rdmsr), KSTATUS_SUCCESS);
+    CHECK_EQ(vmx_caps_read(&b, fake_rdmsr), KSTATUS_SUCCESS);
+    CHECK(vmx_caps_equal(&a, &b));
+
+    b.basic ^= VMX_BASIC_INS_OUTS_INFO;
+    CHECK(!vmx_caps_equal(&a, &b));
+
+    b = a;
+    b.procbased2.may_be_1 &= ~VMX_PROC2_VPID;
+    CHECK(!vmx_caps_equal(&a, &b));
+
+    b = a;
+    b.cr4_fixed1 &= ~(1ull << 23);
+    CHECK(!vmx_caps_equal(&a, &b));
+
+    b = a;
+    b.vmfunc = 0;
+    CHECK(!vmx_caps_equal(&a, &b));
+}
+
+static void test_feature_control(void) {
+    const uint64_t lock = IA32_FEATURE_CONTROL_LOCK;
+    const uint64_t in_smx = IA32_FEATURE_CONTROL_VMXON_IN_SMX;
+    const uint64_t outside_smx = IA32_FEATURE_CONTROL_VMXON_OUTSIDE_SMX;
+    const uint64_t lmce = 1ull << 20; // another bit firmware sets, which must survive
+    uint64_t value = 0;
+
+    // Locked with VMXON allowed outside SMX, as OVMF hands it over: no write.
+    CHECK_EQ(vmx_feature_control_value(lmce | outside_smx | lock, &value), KSTATUS_SUCCESS);
+    CHECK_EQ(value, lmce | outside_smx | lock);
+
+    // Locked with VMXON off outside SMX: nothing short of a reset helps.
+    CHECK_EQ(vmx_feature_control_value(lock, &value), KSTATUS_NOT_SUPPORTED);
+    CHECK_EQ(vmx_feature_control_value(lock | in_smx, &value), KSTATUS_NOT_SUPPORTED);
+
+    // Unlocked: VMXON outside SMX and the lock, other bits kept.
+    CHECK_EQ(vmx_feature_control_value(0, &value), KSTATUS_SUCCESS);
+    CHECK_EQ(value, lock | outside_smx);
+    CHECK_EQ(vmx_feature_control_value(lmce | in_smx, &value), KSTATUS_SUCCESS);
+    CHECK_EQ(value, lmce | in_smx | outside_smx | lock);
+
+    // VMXON allowed but unlocked still needs the lock, or firmware or a guest
+    // could turn VMXON off again.
+    CHECK_EQ(vmx_feature_control_value(outside_smx, &value), KSTATUS_SUCCESS);
+    CHECK_EQ(value, outside_smx | lock);
+
+    CHECK_EQ(vmx_feature_control_value(0, nullptr), KSTATUS_INVALID_ARGUMENT);
+}
+
+// The fixed bits of nested_kvm_12700k: CR0 must have PE, NE and PG, CR4 must
+// have VMXE, and CR4 bits 12 (LA57), 14, 15 and 19 must be 0.
+static void test_cr_fixed_bits(void) {
+    const uint64_t cr0_fixed0 = 0x80000021, cr0_fixed1 = 0xFFFFFFFF;
+    const uint64_t cr4_fixed0 = 0x00002000, cr4_fixed1 = 0x00F72FFF;
+
+    // A CR0 without NE gets it; every other bit stays.
+    CHECK_EQ(vmx_cr_value(0x80010013, cr0_fixed0, cr0_fixed1), 0x80010033);
+    // One that already holds them comes back unchanged.
+    CHECK_EQ(vmx_cr_value(0x80010033, cr0_fixed0, cr0_fixed1), 0x80010033);
+    // CR4 gets VMXE, loses the bits FIXED1 forbids, and keeps the rest.
+    CHECK_EQ(vmx_cr_value(0x00000668, cr4_fixed0, cr4_fixed1), 0x00002668);
+    CHECK_EQ(vmx_cr_value(0x00081668, cr4_fixed0, cr4_fixed1), 0x00002668);
+}
+
 int main(void) {
     test_control_msr_halves();
     test_basic_fields();
@@ -359,5 +429,8 @@ int main(void) {
     test_read_refuses();
     test_missing_counts_required_features();
     test_feature_table();
+    test_caps_equal();
+    test_feature_control();
+    test_cr_fixed_bits();
     return test_result();
 }

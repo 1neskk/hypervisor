@@ -74,6 +74,27 @@ static void percpu_load(percpu_t *cpu) {
     wrmsr(IA32_GS_BASE, (uint64_t)cpu);
 }
 
+// Checks that this CPU uses `cpu` now, from what it reads back, not from what
+// was written.
+static kstatus_t percpu_check_loaded(percpu_t *cpu) {
+    gdt_ptr_t gdtr;
+    store_gdtr(&gdtr);
+    uint64_t gs_base = rdmsr(IA32_GS_BASE);
+    uint16_t tr = store_tr();
+    if (gs_base != (uint64_t)cpu || this_cpu() != cpu || gdtr.base != (uint64_t)&cpu->gdt
+        || tr != GDT_TSS_SELECTOR) {
+        puts("[percpu] ERROR: The processor with APIC ID ");
+        putdec(cpu->apic_id);
+        puts(" does not use its per-CPU area.\n");
+        kv("[percpu] area     ", (uint64_t)cpu);
+        kv("[percpu] GS base  ", gs_base);
+        kv("[percpu] GDTR base", gdtr.base);
+        kv("[percpu] TR       ", tr);
+        return KSTATUS_FAILURE;
+    }
+    return KSTATUS_SUCCESS;
+}
+
 kstatus_t percpu_init_boot(void) {
     percpu_t *cpu = &boot_area;
     kstatus_t status = percpu_prepare(cpu, 0, cpuid_apic_id());
@@ -83,19 +104,9 @@ kstatus_t percpu_init_boot(void) {
     }
     percpu_load(cpu);
 
-    // Read back what the CPU uses now, not what was written.
-    gdt_ptr_t gdtr;
-    store_gdtr(&gdtr);
-    uint64_t gs_base = rdmsr(IA32_GS_BASE);
-    uint16_t tr = store_tr();
-    if (gs_base != (uint64_t)cpu || this_cpu() != cpu || gdtr.base != (uint64_t)&cpu->gdt
-        || tr != GDT_TSS_SELECTOR) {
-        puts("[percpu] ERROR: The boot CPU does not use its per-CPU area.\n");
-        kv("[percpu] area     ", (uint64_t)cpu);
-        kv("[percpu] GS base  ", gs_base);
-        kv("[percpu] GDTR base", gdtr.base);
-        kv("[percpu] TR       ", tr);
-        return KSTATUS_FAILURE;
+    status = percpu_check_loaded(cpu);
+    if (kstatus_failed(status)) {
+        return status;
     }
 
     kv("[percpu] boot CPU area at ", (uint64_t)cpu);
@@ -170,4 +181,27 @@ kstatus_t percpu_init(const acpi_platform_t *platform, heap_t *heap) {
     putdec(sizeof(percpu_t));
     puts(" bytes each\n");
     return KSTATUS_SUCCESS;
+}
+
+kstatus_t percpu_init_ap(void) {
+    uint32_t apic_id = cpuid_apic_id();
+    for (uint32_t i = 0; i < area_count; i++) {
+        if (areas[i]->apic_id == apic_id) {
+            percpu_load(areas[i]);
+            return percpu_check_loaded(areas[i]);
+        }
+    }
+
+    puts("[percpu] ERROR: The MADT does not list this processor, APIC ID ");
+    putdec(apic_id);
+    puts(".\n");
+    return KSTATUS_NOT_FOUND;
+}
+
+uint32_t percpu_count(void) {
+    return area_count;
+}
+
+percpu_t *percpu_get(uint32_t index) {
+    return index < area_count ? areas[index] : nullptr;
 }
