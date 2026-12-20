@@ -6,7 +6,7 @@ Guidance for AI coding agents working in this repository.
 
 A bare-metal Intel VT-x type-1 hypervisor in C23 and NASM. The end goal is a VMM that holds Windows and Arch Linux on one PC, runs one at a time, and switches every core between them on a hotkey, lending the NVIDIA dGPU between them. [`docs/architecture.md`](docs/architecture.md) is the design: read the sections your task touches before changing code.
 
-**Current stage: M2, discovery and per-CPU state (in progress).** M1, kernel foundations, is done and has run on the target machine. The EDK2 loader in `loader/HvBootPkg` (`hvboot.efi`) boots `kernel.elf`. The kernel programs the COM1 UART and attaches the RAM log ring, validates `boot_info`, installs a GDT, a TSS with IST stacks and an IDT whose exception handlers report on serial and halt, sets up the physical frame allocator over the VMM pool the loader reserves, builds the VMM's own four-level page tables (HHDM window and kernel image, nothing identity mapped) and switches CR3 to them, and brings up a first-fit kernel heap out of the pool. For M2 it then walks the firmware's ACPI tables (RSDP, XSDT, and the MADT's processors and IOAPICs) and checks and reports the boot CPU's VMX capabilities. Still to do in M2: the DMAR, MCFG and FADT parsers, and per-CPU GDT, TSS and stacks. There is no VMXON, EPT, SMP or VT-d code yet. The milestone list and each milestone's exit test are under Roadmap in the architecture doc.
+**Current stage: M2, discovery and per-CPU state, is code complete. Its exit test passes in QEMU and has not run on the target yet. M3 is next.** M1, kernel foundations, is done and has run on the target machine. The EDK2 loader in `loader/HvBootPkg` (`hvboot.efi`) boots `kernel.elf`. The kernel programs the COM1 UART, attaches the RAM log ring and validates `boot_info`. It loads the boot CPU's per-CPU area, which holds that CPU's own GDT, TSS and IST stacks, and points GS base at it. It installs an IDT whose exception handlers report on serial and halt. It sets up the physical frame allocator over the VMM pool the loader reserves, builds the VMM's own four-level page tables (HHDM window and kernel image, nothing identity mapped) and switches CR3 to them, and brings up a first-fit kernel heap out of the pool. For M2 it then follows the RSDP and XSDT to the MADT, FADT, MCFG and DMAR, parses them and prints what it keeps. It prepares a per-CPU area for every processor the MADT lists, then checks and reports the boot CPU's VMX capabilities. There is no VMXON, EPT, SMP or VT-d code yet. The milestone list and each milestone's exit test are under Roadmap in the architecture doc.
 
 The design targets one machine: i7-12700K (8 P-cores + 4 E-cores, 20 threads, UHD 770 iGPU), ASUS TUF B760M-PLUS WIFI II, an NVIDIA dGPU, two NVMe drives (Windows, Arch), two monitors.
 
@@ -26,7 +26,7 @@ The design targets one machine: i7-12700K (8 P-cores + 4 E-cores, 20 threads, UH
 ```
 src/                  VMM (today: the kernel that becomes it), freestanding C23 + NASM
   main.c              kmain: loader entry, inits the UART, runs .init_array constructors, calls kernel_init
-  kernel.c, kernel.h  kernel_init: boot_info checks, GDT + TSS (IST1 #DF, IST2 NMI, IST3 #MC), then each subsystem's init in order
+  kernel.c, kernel.h  kernel_init: boot_info checks, then each subsystem's init in order; GDT and TSS descriptor types, write_tss
   panic.c, panic.h    panic() and halt_forever()
   boot_info.h         loader <-> kernel ABI, versioned
   status.h            kstatus_t error codes
@@ -35,12 +35,16 @@ src/                  VMM (today: the kernel that becomes it), freestanding C23 
   X64/*.asm           NASM: GDT/TSS loading, EFER check
   arch/idt.c, idt.h   exception vectors, IDT gate encoding and table policy (host-tested)
   arch/exception.*    LIDT, exception frame, decoded serial report; exception_entry.asm has the stubs
+  arch/percpu.*       per-CPU areas (GDT, TSS, IST1 #DF, IST2 NMI, IST3 #MC stacks), this_cpu() through GS base
   arch/cpuid.h        CPUID wrapper and the leaves and feature bits the VMM reads
   arch/msr.h          RDMSR/WRMSR wrappers and the MSR indices the VMM reads
   arch/mmu.h          CR3 load and INVLPG
   log/hvlog.*         RAM log ring that every serial byte also goes to, kept across resets (host-tested)
   acpi/tables.*       RSDP, XSDT/RSDT and lookup by signature, through a caller's map function (host-tested)
   acpi/madt.*         MADT parser: usable processors, IOAPICs, local APIC address (host-tested)
+  acpi/fadt.*         FADT parser: PM1 control, PM timer, reset register, SCI, flags, any revision (host-tested)
+  acpi/mcfg.*         MCFG parser: ECAM windows (host-tested)
+  acpi/dmar.*         DMAR parser: VT-d remapping units, reserved memory regions, device scopes (host-tested)
   acpi/acpi.*         acpi_init: walks the firmware's tables through the HHDM and prints the report
   mm/page.h           page and large-page sizes
   mm/hhdm.*           phys_to_virt / virt_to_phys over the HHDM offset, the span it maps, hhdm_covers() (host-tested)
@@ -53,6 +57,7 @@ src/                  VMM (today: the kernel that becomes it), freestanding C23 
   vmx/vmm.*           vmm_init: vendor, VMX and IA32_FEATURE_CONTROL checks, the VMX capability report
   sanitizers/         in-kernel KASAN + UBSan runtime (asan preset only)
 tests/                host unit tests (system compiler + libc, under ASan/UBSan)
+tests/fixtures/       firmware tables dumped from the target, loaded with #embed
 tools/hvlog_tail.py   reads the log ring from a second PC over PCIe DMA (PCILeech)
 docs/architecture.md  the design
 link.ld               higher-half link at 0xFFFFFFFF80000000
@@ -135,7 +140,7 @@ Match the existing code:
 - **NASM:** `bits 64`, one routine per global symbol, System V AMD64 ABI for anything callable from C, and comments on register use. End every `.asm` file with `section .note.GNU-stack noalloc noexec nowrite progbits`.
 - **No floating point or SIMD in the VMM.** Exit handlers run on top of the guest's live FPU/SIMD state; only the world switch saves and restores it. The build passes `-mgeneral-regs-only`, so keep it, and use `rep movsb` for bulk copies.
 - **Interrupts:** keep them disabled in VMX root, and in the kernel until the IDT and its handlers exist. Never `sti` in root mode.
-- **Per-CPU state:** keep it in a per-CPU struct reached through GS base, never in globals. The current global GDT, TSS and IST stacks become per-CPU in M2.
+- **Per-CPU state:** keep it in `percpu_t`, the per-CPU area in `src/arch/percpu.h`, never in globals. `this_cpu()` reaches the running CPU's area through GS base. Each CPU's GDT, TSS and IST stacks are already in its area.
 - **Memory:** no dynamic allocation before the frame allocator exists. After that, allocate from the VMM heap carved out of loader-reserved memory.
 - **Logging:** serial only, with a `[subsystem]` prefix. Addresses and register values in hex (`puthex`, `kv`), counts and indices in decimal (`putdec`). Nothing on the VM-exit fast path except behind a debug flag.
 
@@ -156,7 +161,7 @@ Changing any of these needs the owner's agreement and an update to `docs/archite
 
 - Keep hardware-independent logic in files that include no asm and touch no hardware, so `tests/` can compile them directly. Examples: memory-map and ACPI parsers, the frame allocator, page-table and EPT builders, bitmap helpers.
 - When such code has to follow physical addresses or read MSRs, take the access as a callback (`acpi_map_fn` in `acpi/tables.h`, `pt_virt_fn` in `mm/pagetable.h`, the MSR reader `vmx_caps_read()` takes). The kernel passes the real one; a test passes a fake that serves buffers and fails any access outside them.
-- Build test fixtures from real hardware where you can. The target's APIC IDs are in `/proc/cpuinfo` on its Arch install; its ACPI tables are in `/sys/firmware/acpi/tables/` (root only).
+- Build test fixtures from real hardware where you can. The target's APIC IDs are in `/proc/cpuinfo` on its Arch install; its ACPI tables are in `/sys/firmware/acpi/tables/` (root only). Copy a dumped table into `tests/fixtures/` byte for byte. The test loads it with C23 `#embed`, as `test_acpi_madt.c` does.
 - Each such module gets `tests/test_<module>.c`, registered in `tests/CMakeLists.txt` with `add_host_test`. Use `CHECK` and `CHECK_EQ` from `tests/test.h`, and end `main` with `return test_result();`.
 - Kernel code whose names clash with libc compiles under renamed symbols, as `mem.c` does in `tests/CMakeLists.txt`.
 - A fix to host-testable code comes with a test that failed before the fix.

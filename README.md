@@ -19,11 +19,12 @@ invariants, risks and the milestone plan — is in [docs/architecture.md](docs/a
 
 Early-stage and **not yet usable as a hypervisor**: there is no VMXON, EPT, SMP or
 device passthrough yet. The kernel boots from the UEFI loader, programs the UART,
-installs a GDT/TSS/IDT, brings up the frame allocator, page tables and heap over the
-loader-reserved memory pool, lists the processors and IOAPICs the ACPI MADT describes,
-and reports the CPU's VMX capabilities over serial. M1 has been run on the target machine
-as well as in QEMU. The milestone plan and each milestone's exit test are under Roadmap
-in the architecture doc.
+loads the boot CPU's own GDT, TSS and IST stacks, and installs the IDT. It brings up
+the frame allocator, page tables and heap over the loader-reserved memory pool. It
+reads the ACPI MADT, FADT, MCFG and DMAR, prepares a per-CPU area for every processor,
+and reports the CPU's VMX capabilities over serial. M1 has run on the target machine
+as well as in QEMU. M2 has run in QEMU only. The milestone plan and each milestone's
+exit test are under Roadmap in the architecture doc.
 
 Done:
 
@@ -35,12 +36,15 @@ Done:
       as required or optional and reported over serial
 - [x] ACPI table walk (RSDP, XSDT/RSDT) and MADT parser: the usable processors and
       IOAPICs, reported over serial
+- [x] DMAR, MCFG and FADT parsers: VT-d remapping units and reserved memory regions,
+      ECAM windows, and the PM1 control, PM timer and reset registers
+- [x] Per-CPU GDT, TSS and IST stacks: one area per processor, reached through GS base
 - [x] Host unit tests for the allocator, page tables, heap, HHDM, IDT, log ring, VMX
-      decoder and ACPI parsers
+      decoder and ACPI parsers, with the MADT parser also checked against the target's
+      real table
 
 Next:
 
-- [ ] DMAR, MCFG and FADT parsers, and per-CPU GDT/TSS/stacks — rest of M2
 - [ ] VMXON on every core, identity EPT, INIT/SIPI — M3
 - [ ] VT-d, world switch, dGPU handoff — M4–M7
 - [ ] GOP framebuffer console (optional)
@@ -125,16 +129,17 @@ qemu-system-x86_64 \
 
 ## Testing
 
-Hardware-independent logic — allocators, page-table and HHDM helpers, IDT policy, the
-VMX capability decoder, the ACPI table and MADT parsers — lives in files that include no
-asm and touch no hardware, so the host build compiles it directly with the system
-compiler and libc:
+Hardware-independent logic lives in files that include no asm and touch no hardware, so
+the host build compiles it directly with the system compiler and libc. That covers the
+allocators, the page-table and HHDM helpers, IDT policy, the VMX capability decoder, the
+ACPI table walk, and the MADT, FADT, MCFG and DMAR parsers. `make test` builds the
+suites in `tests/` and runs them under ASan and UBSan via ctest:
 
 ```
 make test
 ```
 
-builds the suites in `tests/` and runs them under ASan and UBSan via ctest.
+Firmware tables dumped from the target are in `tests/fixtures/`.
 
 The `asan` kernel preset links a small in-kernel sanitizer runtime (`src/sanitizers/`)
 that reports over serial:
@@ -166,14 +171,15 @@ that reports over serial:
 ```
 src/                  the VMM (today: the kernel that becomes it), C23 + NASM
   main.c              kmain: UART init, .init_array constructors, kernel_init
-  kernel.[ch]         boot_info checks, GDT + TSS (IST1 #DF, IST2 NMI, IST3 #MC)
+  kernel.[ch]         boot_info checks, then each subsystem's init in order
   panic.[ch]          panic() and halt_forever()
   boot_info.h         loader <-> kernel ABI, versioned
   status.h            kstatus_t error codes
   serial.h            polled 16550 UART on COM1
   mem.[ch]            memcpy, memmove, memset, memcmp
   X64/*.asm           GDT/TSS loading, EFER check
-  arch/               IDT, exception reports, CPUID/MSR/MMU wrappers
+  arch/               IDT, exception reports, per-CPU areas, CPUID/MSR/MMU wrappers
+  acpi/               ACPI table walk; MADT, FADT, MCFG and DMAR parsers
   mm/                 frame allocator, page tables, heap, HHDM, PMM
   vmx/                VMX capability detection, VMCS field encodings
   log/                RAM log ring (crash-surviving debug log)
