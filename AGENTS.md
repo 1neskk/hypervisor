@@ -14,7 +14,7 @@ The design targets one machine, an i7-12700K with 8 P-cores, 4 E-cores, 20 threa
 
 - Implement features end to end and leave the result uncommitted in the working tree. The owner reviews the diff before anything is committed. Work in milestone order, and keep the build passing whenever you hand work back.
 - Don't commit, amend, rebase or push unless the owner asks you to in the current session. A request to commit covers that commit only, not later work.
-- The owner reads the code to learn the hardware. Comment non-obvious hardware behavior and cite the spec, as Code conventions describes.
+- The owner reads the code to learn the hardware. Comment non-obvious hardware behavior briefly and cite the spec, as Code conventions describes.
 - Stop and ask before you:
   - break an invariant listed below
   - change `boot_info` in a way the loader can't follow in the same change
@@ -134,6 +134,11 @@ Match the existing code:
 
 - **Language:** freestanding C23. Use only the freestanding headers `stdint.h`, `stddef.h`, `stdbool.h`, `stdarg.h`, `stdalign.h` and `limits.h`. There is no libc.
 - **Style:** 4-space indent and braces on the same line. Functions and variables are `snake_case`, typedefs end in `_t`, and macros and constants are `UPPER_CASE`. Headers use `#ifndef NAME_H` guards. Write `T *p` in new code.
+- **Comments:** comment only code that is somewhat complex, and keep every comment to 3 lines at most. Aim for up to two lines of text, plus one for the spec reference if there is one. This covers C, headers, NASM, the loader, tests, scripts and build files.
+  - Say what the code can't: a hardware rule, a reason, a unit, or a contract the caller must keep. Don't restate a name, a type or the next line.
+  - Put longer explanations in `docs/architecture.md`, and name the section in the comment.
+  - Don't get around the limit by splitting one explanation into several comments in a row.
+  - In the loader, write `//` lines above a function, not an EDK2 `/** ... **/` block.
 - **Errors:** a function that can fail returns `kstatus_t`. Negative is an error, 0 is success, and positive is a warning.
   - Test results with `kstatus_failed()` or `kstatus_succeeded()`, and propagate failures.
   - Add new codes to `KSTATUS_LIST` with the next negative value.
