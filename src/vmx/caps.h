@@ -37,6 +37,8 @@
 #define VMX_BASIC_MEM_TYPE_MASK     0xFull
 #define VMX_BASIC_INS_OUTS_INFO     (1ull << 54)  // INS and OUTS exits report instruction information
 #define VMX_BASIC_TRUE_CTLS         (1ull << 55)  // the IA32_VMX_TRUE_*_CTLS MSRs exist and say which default1 controls may be 0
+#define VMX_BASIC_NO_ERROR_CODE_CHECK (1ull << 56) // VM entry doesn't check the deliver-error-code bit against the vector
+#define VMX_BASIC_NESTED_EXCEPTION    (1ull << 58) // the injected-event nested-exception bit may be 1
 
 // Memory types in IA32_VMX_BASIC
 #define VMX_MEM_TYPE_UC 0
@@ -51,10 +53,12 @@
 #define VMX_MISC_CR3_TARGETS_SHIFT          16          // bits 24:16: how many CR3-target values the VMCS holds
 #define VMX_MISC_CR3_TARGETS_MASK           0x1FFull
 #define VMX_MISC_VMWRITE_ALL_FIELDS         (1ull << 29) // VMWRITE can also write the VM-exit information fields
+#define VMX_MISC_ZERO_LENGTH_INJECTION      (1ull << 30) // software events may be injected with instruction length 0
 
 // IA32_VMX_EPT_VPID_CAP
 #define VMX_EPT_EXECUTE_ONLY              (1ull << 0)
 #define VMX_EPT_WALK_LENGTH_4             (1ull << 6)  // four-level EPT
+#define VMX_EPT_WALK_LENGTH_5             (1ull << 7)  // five-level EPT
 #define VMX_EPT_MEM_TYPE_UC               (1ull << 8)  // the EPT paging structures may be uncacheable
 #define VMX_EPT_MEM_TYPE_WB               (1ull << 14) // the EPT paging structures may be write-back
 #define VMX_EPT_PAGE_2M                   (1ull << 16) // an EPT PDE may map a 2 MiB page

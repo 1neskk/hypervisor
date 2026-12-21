@@ -68,6 +68,7 @@ add_executable(kernel
   src/arch/mtrr.c
   src/vmx/caps.c
   src/vmx/emulate.c
+  src/vmx/entry_check.c
   src/vmx/ept.c
   src/vmx/vmm.c
 )
