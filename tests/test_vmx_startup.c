@@ -32,8 +32,7 @@ static void test_icr_kind(void) {
         }
     }
 
-    // The CPU answers these: the shorthands that include the sender, and each
-    // reserved bit.
+    // The shorthands that include the sender, and each reserved bit.
     CHECK_EQ(icr_kind((1ull << 18) | INIT), ICR_OTHER);
     CHECK_EQ(icr_kind((2ull << 18) | SIPI(1)), ICR_OTHER);
     static const unsigned reserved[] = {12, 13, 16, 17, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31};
@@ -73,12 +72,8 @@ static void test_icr_targets(void) {
     CHECK(icr_targets(TO(0x108) | INIT, 0, 0x108));
 }
 
-// Every interleaving --------------------------------------------------------
-//
-// A model of one sender and one target around the real startup_t. The target
-// can be anywhere when each IPI lands: in the guest, in the VMM for another
-// exit, in the INIT handler, on its way into the wait-for-SIPI state, or in it.
-// The search tries every order of the two processors' steps.
+// A model of one sender and one target around the real startup_t. The search tries
+// every order of their steps, so an IPI can land wherever the target can be.
 
 typedef enum {
     GUEST,
@@ -124,8 +119,8 @@ typedef struct {
 } search_t;
 
 static void deliver_init(world_t *w) {
-    // Also in wait-for-SIPI, which blocks INIT. The SDM doesn't say whether the
-    // INIT is then dropped or held. Held is the worse case: it exits later.
+    // Wait-for-SIPI blocks INIT, but the SDM doesn't say if it is dropped or held.
+    // Held is the worse case, because it exits later.
     w->init_held = 1;
 }
 
@@ -305,8 +300,8 @@ static void test_x2apic_never_loses_a_start(void) {
 }
 
 static void test_restart(void) {
-    // A second sequence that starts while the target still handles the first.
-    // The target may or may not run the first vector on the way.
+    // A second sequence that starts while the target still handles the first, so
+    // the target may run the first vector on the way.
     run((op_t[]){X2_INIT, X2_SIPI(1), X2_SIPI(1), X2_INIT, X2_SIPI(2), X2_SIPI(2), END}, false);
     CHECK_STARTED(2, 1, 2);
     // Three in a row, as CPU hotplug does, with doorbells left over.
@@ -324,8 +319,8 @@ static void test_init_alone_stops_the_processor(void) {
 }
 
 static void test_after_xapic_firmware(void) {
-    // The firmware started the processor over xAPIC, slowly, and the OS starts
-    // it again over x2APIC.
+    // The firmware started the processor over xAPIC, and the OS starts it again
+    // over x2APIC.
     run((op_t[]){HW_INIT, SETTLE, HW_SIPI(0x87), SETTLE, X2_INIT, X2_SIPI(0x96), X2_SIPI(0x96), END}, false);
     CHECK_STARTED(0x96, 2, 2);
     // The firmware left it in wait-for-SIPI. That state blocks the doorbell, so
@@ -349,7 +344,7 @@ static void test_probe(void) {
 
 static void test_model_shows_the_race(void) {
     // Over xAPIC, untrapped, with Linux's timing, some orders lose both SIPIs.
-    // That is the bug the trap fixes, so the model has to be able to show it.
+    // The trap fixes that bug, so the model has to be able to show it.
     run((op_t[]){HW_INIT, HW_SIPI(0x96), HW_SIPI(0x96), END}, false);
     CHECK(!search.always_running);
     CHECK_EQ(search.min_starts, 0);

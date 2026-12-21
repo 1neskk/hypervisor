@@ -18,9 +18,7 @@ exception_stub_%+vector:
 %assign vector vector + 1
 %endrep
 
-; Saves the GPRs to complete an exception_frame_t, calls the C dispatcher, and
-; returns to the interrupted code if the dispatcher returns.
-; In:  stack as left by a stub; IF bit clear (every gate is an interrupt gate)
+; In:  stack as left by a stub; IF clear (every gate is an interrupt gate)
 ; Out: all GPRs and RFLAGS restored by IRETQ
 exception_common:
     ; Push order is the reverse of exception_frame_t: rax ends up highest.
@@ -42,7 +40,8 @@ exception_common:
 
     mov     rdi, rsp            ; arg 1: exception_frame_t *
     mov     rbx, rsp            ; rbx is callee-saved, so it survives the call
-    ; In 64-bit mode the CPU aligns RSP to 16 before pushing its frame 
+    ; The CPU aligned RSP to 16 before pushing its frame, but align it again for
+    ; the System V ABI.
     and     rsp, -16
     cld                         ; System V: DF clear at calls; memmove may have left it set
     call    exception_dispatch
@@ -68,8 +67,7 @@ exception_common:
 
 section .rodata
 
-; const uint64_t exception_stubs[EXCEPTION_VECTORS]: stub address per vector,
-; read by exception_init() to build the IDT.
+; Stub address per vector, which exception_init() reads to build the IDT.
 global exception_stubs:data
 align 8
 exception_stubs:

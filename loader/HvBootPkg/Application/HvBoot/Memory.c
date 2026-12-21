@@ -4,24 +4,13 @@
 
 #include "HvBoot.h"
 
-//
-// Every block hvboot hands to the kernel. They all have one UEFI type
-// (HVBOOT_MEM_TYPE), so this list is what tells them apart when
-// TranslateMemoryMap() labels BOOT_INFO's memory map. Blocks never overlap.
-//
+// Every block hvboot hands to the kernel. They all have one UEFI type, so only
+// this list tells them apart. Blocks never overlap.
 STATIC HVBOOT_BLOCK  mBlocks[HVBOOT_MAX_BLOCKS];
 STATIC UINTN         mBlockCount;
 
-/**
-  Allocates pages that outlive hvboot, as HVBOOT_MEM_TYPE, and records them
-  so that BOOT_INFO's memory map lists them as Type.
-
-  @param[in]      Type          What the kernel's memory map calls the block.
-  @param[in]      AllocateType  AllocateAnyPages, or AllocateAddress to ask
-                                for *Address exactly.
-  @param[in]      Pages         Number of 4 KiB pages.
-  @param[in, out] Address       Physical address of the block.
-**/
+// Allocates HVBOOT_MEM_TYPE pages that outlive hvboot, and records them so that
+// BOOT_INFO's memory map lists them as Type.
 EFI_STATUS BlockAllocate(
     IN     BOOT_MEMORY_TYPE      Type,
     IN     EFI_ALLOCATE_TYPE     AllocateType,
@@ -41,8 +30,8 @@ EFI_STATUS BlockAllocate(
 
     Length = EFI_PAGES_TO_SIZE (Pages);
 
-    // Grow a block of the same type that this one touches, so that runs of
-    // allocations (the page-table chunks) take one entry.
+    // Grow a touching block of the same type, so runs of allocations take one
+    // entry.
     for (Index = 0; Index < mBlockCount; Index++) {
         Block = &mBlocks[Index];
         if (Block->Type != Type) {
@@ -74,11 +63,7 @@ EFI_STATUS BlockAllocate(
     return EFI_SUCCESS;
 }
 
-/**
-  Returns the blocks BlockAllocate() has recorded. Calls no boot service.
-
-  @param[out] Count  Number of blocks.
-**/
+// Calls no boot service.
 CONST HVBOOT_BLOCK *BlockList(
     OUT UINTN  *Count
 )

@@ -20,12 +20,9 @@ static kstatus_t init_pagetables(boot_info_t *boot_info);
 static kstatus_t pagetable_self_test(void);
 static kstatus_t init_heap(void);
 
-// The VMM's own page tables and heap, which stay for the life of the kernel.
 static pagetable_t vmm_pt;
 static heap_t vmm_heap;
 
-// How much of the VMM pool the heap takes. Page-aligned, and a multiple of the
-// frame size so pmm() can hand it out in one piece.
 #define VMM_HEAP_SIZE (4ull << 20) // 0x400000
 
 _Static_assert(sizeof(tss64_t)                  == 104, "TSS size");
@@ -93,7 +90,6 @@ kstatus_t kernel_init(boot_info_t *boot_info, uint64_t rsp, uint64_t cr3) {
         return KSTATUS_FAILURE;
     }
 
-    // UEFI handoff is in long mode, so we should be in long mode as well.
     if (!check_long_mode()) {
         puts("[kernel] ERROR: Long mode not enabled.\n");
         return KSTATUS_FAILURE;
@@ -152,9 +148,8 @@ kstatus_t kernel_init(boot_info_t *boot_info, uint64_t rsp, uint64_t cr3) {
     return KSTATUS_SUCCESS;
 }
 
-// The order matters. The per-CPU area comes first because the IDT's IST gates
-// need its TSS. The IDT comes before the CR3 switch: the IDT still loaded is the
-// firmware's, and the VMM's tables don't map its handlers.
+// The IDT's IST gates need the per-CPU TSS, so percpu comes first. The IDT comes
+// before the CR3 switch, because the VMM's tables don't map the firmware's.
 kstatus_t kernel_init_ap(void) {
     kstatus_t status = percpu_init_ap();
     if (kstatus_failed(status)) {
@@ -166,8 +161,6 @@ kstatus_t kernel_init_ap(void) {
     return KSTATUS_SUCCESS;
 }
 
-// One page of the VMM pool for a page table. pmm() zeroes it, and the page is
-// reachable through the HHDM before anything maps it.
 static kstatus_t vmm_pt_alloc(uint64_t *phys_out) {
     return pmm_alloc(1, PAGE_SIZE, phys_out);
 }
@@ -207,8 +200,7 @@ static kstatus_t init_pagetables(boot_info_t *boot_info) {
     kv("[pt] largest page    ", max_page_size);
     kv("[pt] hhdm span       ", span);
 
-    // Install the tables before the self-test: the test writes through an
-    // address only these tables know, and from here on the kernel runs on them.
+    // The self-test writes through an address only these tables know.
     kv("[pt] loading cr3     ", vmm_pt.root_phys);
     write_cr3(vmm_pt.root_phys);
     hhdm_set_end(span);
@@ -222,14 +214,11 @@ static kstatus_t init_pagetables(boot_info_t *boot_info) {
     return KSTATUS_SUCCESS;
 }
 
-// Virtual address of a page nobody else maps, used only by the self-test
-// below. It is in the lower half, which holds nothing once the loader's identity
-// map is gone.
+// Lower half, which is empty once the loader's identity map is gone.
 #define SCRATCH_VIRT 0x0000008000000000ull
 
-// Maps one frame on the live tables, writes through it, and checks that the
-// CPU and the page table agree it is the frame pmm() handed out. Then unmaps
-// it, gives the frame back, and checks the tree no longer resolves the page.
+// Maps a frame on the live tables, writes through it, and checks that the CPU
+// and the page table agree on which frame it is. Then undoes it all.
 static kstatus_t pagetable_self_test(void) {
     uint64_t frame_phys;
     kstatus_t status = pmm_alloc(1, PAGE_SIZE, &frame_phys);
@@ -259,7 +248,7 @@ static kstatus_t pagetable_self_test(void) {
         return status; // the frame is still mapped, so it stays out of the pool
     }
 
-    // The accesses above left the translation in the TLB, needs flushing.
+    // The accesses above left the translation in the TLB.
     invlpg((const void *)SCRATCH_VIRT);
     pmm_free(frame_phys, 1);
 
@@ -288,8 +277,6 @@ static kstatus_t init_heap(void) {
     kv("[heap] base phys      ", heap_phys);
     kv("[heap] free           ", heap_free_bytes(&vmm_heap));
 
-    // A few allocations and frees, checking the bookkeeping and that the pages
-    // are really usable through the HHDM.
     void *blocks[8];
     for (int i = 0; i < 8; i++) {
         status = heap_alloc(&vmm_heap, 64 + i * 32, &blocks[i]);

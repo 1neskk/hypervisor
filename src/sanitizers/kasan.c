@@ -36,7 +36,7 @@ extern char __kernel_start[], __kernel_end[];
 
 static int8_t shadow[KASAN_MAX_IMAGE_SIZE >> KASAN_SHADOW_SHIFT] __attribute__((aligned(4096)));
 
-// Registered descriptor arrays, kept to name the global in reports.
+// Kept to name the global in reports.
 static struct {
     const struct kasan_global *globals;
     size_t count;

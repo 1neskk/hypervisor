@@ -6,7 +6,7 @@
 
 #define COM1 0x3F8
 
-// Offsets 0 and 1 select different registers depending on LCR.DLAB (last bit of LCR).
+// Offsets 0 and 1 select different registers depending on LCR.DLAB.
 #define UART_THR 0  // Transmitter Holding Register (write, DLAB = 0)
 #define UART_DLL 0  // Divisor Latch, low byte (DLAB = 1)
 #define UART_IER 1  // Interrupt Enable Register (DLAB = 0)

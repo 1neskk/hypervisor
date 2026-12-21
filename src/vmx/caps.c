@@ -11,7 +11,6 @@ kstatus_t vmx_caps_read(vmx_caps_t *caps, msr_read_fn read_msr) {
     *caps = (vmx_caps_t){0};
     caps->basic = read_msr(IA32_VMX_BASIC);
 
-    // When the TRUE MSRs exist.
     bool has_true = (caps->basic & VMX_BASIC_TRUE_CTLS) != 0;
     caps->pinbased  = vmx_ctl_cap(read_msr(has_true ? IA32_VMX_TRUE_PINBASED_CTLS : IA32_VMX_PINBASED_CTLS),
                                   VMX_PIN_DEFAULT1);
@@ -38,7 +37,6 @@ kstatus_t vmx_caps_read(vmx_caps_t *caps, msr_read_fn read_msr) {
         caps->procbased3 = read_msr(IA32_VMX_PROCBASED_CTLS3);
     }
 
-    // EPT and VPID
     if (vmx_ctl_may_be_1(caps->procbased2, VMX_PROC2_EPT) || vmx_ctl_may_be_1(caps->procbased2, VMX_PROC2_VPID)) {
         caps->ept_vpid_cap = read_msr(IA32_VMX_EPT_VPID_CAP);
     }
@@ -76,7 +74,7 @@ static bool ctl_cap_equal(vmx_ctl_cap_t a, vmx_ctl_cap_t b) {
     return a.must_be_1 == b.must_be_1 && a.may_be_1 == b.may_be_1 && a.default1 == b.default1;
 }
 
-// Field by field: the struct has padding, which memcmp would compare too.
+// Field by field, because memcmp would compare the struct's padding too.
 bool vmx_caps_equal(const vmx_caps_t *a, const vmx_caps_t *b) {
     return a->basic == b->basic
            && ctl_cap_equal(a->pinbased, b->pinbased)
@@ -108,28 +106,27 @@ kstatus_t vmx_feature_control_value(uint64_t current, uint64_t *value_out) {
     return KSTATUS_SUCCESS;
 }
 
-// The VMX features docs/architecture.md relies on. A required feature is one
-// the design has no fallback for; an optional one has a slower path, or only
-// matters to a later milestone.
+// What docs/architecture.md relies on. A required feature has no fallback. An
+// optional one has a slower path, or matters only to a later milestone.
 const vmx_feature_t vmx_features[] = {
-    // World switch and interrupts: the switch IPI must exit even while the
-    // guest has interrupts off, and the exit must say which vector it was.
+    // The switch IPI must exit even while the guest has interrupts off, and the
+    // exit must say which vector it was.
     {"external-interrupt exiting",          VMX_FEATURE_PIN,   VMX_PIN_EXTERNAL_INTERRUPT_EXITING, false, true},
     {"acknowledge interrupt on exit",       VMX_FEATURE_EXIT,  VMX_EXIT_ACK_INTERRUPT_ON_EXIT,     false, true},
 
-    // Exits: MSR and port accesses exit only where a bitmap says so, an idle
-    // guest halts the real core, and with EPT, CR3 accesses need no exit.
+    // MSR and port accesses exit only where a bitmap says so, an idle guest
+    // halts the real core, and with EPT, CR3 accesses need no exit.
     {"use MSR bitmaps",                     VMX_FEATURE_PROC,  VMX_PROC_MSR_BITMAPS,               false, true},
     {"use I/O bitmaps",                     VMX_FEATURE_PROC,  VMX_PROC_IO_BITMAPS,                false, true},
     {"HLT exiting off",                     VMX_FEATURE_PROC,  VMX_PROC_HLT_EXITING,               true,  true},
     {"CR3-load and CR3-store exiting off",  VMX_FEATURE_PROC,  VMX_PROC_CR3_LOAD_EXITING | VMX_PROC_CR3_STORE_EXITING, true, true},
     {"activate secondary controls",         VMX_FEATURE_PROC,  VMX_PROC_SECONDARY_CONTROLS,        false, true},
 
-    // Time: each guest sees the host TSC plus its own offset.
+    // Each guest sees the host TSC plus its own offset.
     {"use TSC offsetting",                  VMX_FEATURE_PROC,  VMX_PROC_TSC_OFFSETTING,            false, true},
 
-    // Memory: one four-level, write-back EPT per guest. Unrestricted guest
-    // lets INIT and SIPI restart a vCPU in real mode.
+    // One four-level, write-back EPT per guest. Unrestricted guest lets INIT and
+    // SIPI restart a vCPU in real mode.
     {"enable EPT",                          VMX_FEATURE_PROC2, VMX_PROC2_EPT,                      false, true},
     {"unrestricted guest",                  VMX_FEATURE_PROC2, VMX_PROC2_UNRESTRICTED_GUEST,       false, true},
     {"EPT four-level walk",                 VMX_FEATURE_EPT_VPID, VMX_EPT_WALK_LENGTH_4,           false, true},
@@ -139,13 +136,12 @@ const vmx_feature_t vmx_features[] = {
     {"EPT 2 MiB pages",                     VMX_FEATURE_EPT_VPID, VMX_EPT_PAGE_2M,                 false, false},
     {"EPT 1 GiB pages",                     VMX_FEATURE_EPT_VPID, VMX_EPT_PAGE_1G,                 false, false},
 
-    // A VPID per guest keeps the TLB across a world switch; without it, every
-    // VM entry and exit flushes it.
+    // Without a VPID per guest, every VM entry and exit flushes the TLB.
     {"enable VPID",                         VMX_FEATURE_PROC2, VMX_PROC2_VPID,                     false, false},
     {"INVVPID single-context",              VMX_FEATURE_EPT_VPID, VMX_VPID_INVVPID_SINGLE_CONTEXT, false, false},
 
-    // Host and guest state the VMCS switches: a 64-bit host, 64-bit guests,
-    // and each side's EFER and PAT. The world switch saves the rest by hand.
+    // A 64-bit host, 64-bit guests, and each side's EFER and PAT. The world
+    // switch saves the rest by hand.
     {"64-bit host",                         VMX_FEATURE_EXIT,  VMX_EXIT_HOST_ADDRESS_SPACE_SIZE,   false, true},
     {"IA-32e mode guest",                   VMX_FEATURE_ENTRY, VMX_ENTRY_IA32E_MODE_GUEST,         false, true},
     {"save and load IA32_EFER on exit",     VMX_FEATURE_EXIT,  VMX_EXIT_SAVE_EFER | VMX_EXIT_LOAD_EFER, false, true},
@@ -153,8 +149,8 @@ const vmx_feature_t vmx_features[] = {
     {"save and load IA32_PAT on exit",      VMX_FEATURE_EXIT,  VMX_EXIT_SAVE_PAT | VMX_EXIT_LOAD_PAT, false, true},
     {"load IA32_PAT on entry",              VMX_FEATURE_ENTRY, VMX_ENTRY_LOAD_PAT,                 false, true},
 
-    // Interrupts: a virtual x2APIC whose deliveries and EOIs don't exit. The
-    // fallback is plain event injection, with an exit per interrupt and EOI.
+    // A virtual x2APIC whose deliveries and EOIs don't exit. The fallback is
+    // event injection, with an exit per interrupt and EOI.
     {"use TPR shadow",                      VMX_FEATURE_PROC,  VMX_PROC_TPR_SHADOW,                false, false},
     {"virtualize x2APIC mode",              VMX_FEATURE_PROC2, VMX_PROC2_VIRTUALIZE_X2APIC,        false, false},
     {"APIC-register virtualization",        VMX_FEATURE_PROC2, VMX_PROC2_APIC_REGISTER_VIRT,       false, false},
@@ -162,17 +158,17 @@ const vmx_feature_t vmx_features[] = {
     {"process posted interrupts",           VMX_FEATURE_PIN,   VMX_PIN_POSTED_INTERRUPTS,          false, false},
     {"IPI virtualization",                  VMX_FEATURE_PROC3, VMX_PROC3_IPI_VIRTUALIZATION,       false, false},
 
-    // INIT and SIPI: park a vCPU until its SIPI. The fallback holds it in the VMM.
+    // Parks a vCPU until its SIPI. The fallback holds it in the VMM.
     {"wait-for-SIPI activity state",        VMX_FEATURE_MISC,  VMX_MISC_ACTIVITY_WAIT_FOR_SIPI,    false, false},
 
-    // Instructions that raise #UD in the guest unless enabled. Without the
-    // control, the CPUID exit has to hide the feature from the guest.
+    // These raise #UD in the guest unless enabled. Without the control, the
+    // CPUID exit has to hide the feature.
     {"enable RDTSCP",                       VMX_FEATURE_PROC2, VMX_PROC2_RDTSCP,                   false, false},
     {"enable INVPCID",                      VMX_FEATURE_PROC2, VMX_PROC2_INVPCID,                  false, false},
     {"enable XSAVES/XRSTORS",               VMX_FEATURE_PROC2, VMX_PROC2_XSAVES,                   false, false},
     {"enable user wait and pause",          VMX_FEATURE_PROC2, VMX_PROC2_USER_WAIT_PAUSE,          false, false},
 
-    // Background slices (a v2 option) are timed by the preemption timer.
+    // Would time background slices, a v2 option.
     {"VMX-preemption timer",                VMX_FEATURE_PIN,   VMX_PIN_PREEMPTION_TIMER,           false, false},
     {"save VMX-preemption timer value",     VMX_FEATURE_EXIT,  VMX_EXIT_SAVE_PREEMPTION_TIMER,     false, false},
 };

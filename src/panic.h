@@ -7,8 +7,7 @@
     }
 }
 
-// Reports an unrecoverable kernel error on serial and halts. Print any
-// context (addresses, statuses) with kv() before calling it.
+// Reports on serial and halts. Print any context with kv() before calling it.
 [[noreturn]] void panic(const char *msg);
 
 #endif // PANIC_H

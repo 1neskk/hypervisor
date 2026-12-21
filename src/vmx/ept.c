@@ -2,8 +2,8 @@
 #include "mm/page.h"
 #include "vmx/vmcs.h"
 
-// The end of the lower canonical half. The tree checks guest-physical
-// addresses as it checks linear ones, so it maps nothing at or above this.
+// The end of the lower canonical half. The tree checks guest-physical addresses
+// as it checks linear ones, so it maps nothing at or above this.
 #define EPT_LIMIT_MAX (1ull << (PT_LINEAR_BITS - 1))
 
 static bool holes_valid(uint64_t limit, const ept_hole_t *holes, size_t count) {
@@ -45,7 +45,6 @@ static uint64_t hole_next_edge(const ept_hole_t *holes, size_t count, uint64_t a
     return edge;
 }
 
-// Identity-maps [start, end) with one memory type, if the run is not empty.
 // The EPT memory-type encodings are the MTRR ones.
 static kstatus_t map_run(pagetable_t *ept, uint64_t start, uint64_t end, uint8_t type) {
     if (start == end) {
@@ -63,10 +62,8 @@ kstatus_t ept_map_identity(pagetable_t *ept, const mtrr_state_t *mtrr, uint64_t 
         return KSTATUS_INVALID_ARGUMENT;
     }
 
-    // Between two consecutive edges (of an MTRR range or of a hole) the memory
-    // type is one and the hole membership too. Neighboring mapped intervals of
-    // one type join into a run, so pagetable_map() sees the longest range it
-    // can and picks 1 GiB pages wherever the run is aligned to them.
+    // The memory type only changes at an edge of an MTRR range or a hole. Joining
+    // neighbors of one type lets pagetable_map() pick the largest pages.
     uint64_t run_start = 0, run_end = 0;
     uint8_t run_type = 0;
     for (uint64_t at = 0; at < limit;) {

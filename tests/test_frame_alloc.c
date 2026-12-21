@@ -4,14 +4,13 @@
 #include "mm/frame_alloc.h"
 #include "test.h"
 
-// Fake physical bases. Neither is 2 MiB aligned, so aligned requests have to
-// align the physical address, not the frame index.
+// Neither base is 2 MiB aligned, so aligned requests have to align the physical
+// address, not the frame index.
 #define BASE      0x100003000ull
 #define BASE_HIGH 0x7FFF5000ull
 
-// A pool under test. Only the bitmap is backed by real memory, and exactly
-// as much of it as the bitmap frames: the allocator must never touch the
-// frames it hands out, and ASan flags any write past the bitmap.
+// Only the bitmap is backed by real memory, so ASan flags any write past it. The
+// allocator must never touch the frames it hands out.
 typedef struct {
     frame_alloc_t fa;
     void *mem;
@@ -240,10 +239,8 @@ static void test_double_free_changes_nothing(void) {
     pool_destroy(&pool);
 }
 
-// Randomized stress test against a model: one owner slot per frame. Checks
-// that allocations never overlap, respect alignment, and are exactly the
-// lowest fitting run (first fit); that bad frees change nothing; and that
-// the bitmap matches the model throughout.
+// Compares the allocator with a model, one owner slot per frame: allocations are
+// the lowest fitting run, bad frees change nothing, and the bitmaps match.
 
 #define STRESS_FRAMES 1000 // not a multiple of 64, so the tail bits matter
 #define STRESS_STEPS  100000
@@ -352,9 +349,8 @@ static void test_stress(void) {
                 uint64_t snapshot[(STRESS_FRAMES + 63) / 64];
                 memcpy(snapshot, fa->bitmap, sizeof(snapshot));
                 uint64_t before = fa->free_frames;
-                // One frame past the run: either free already, or another
-                // allocation's, or past the pool. Only the first two are bad
-                // frees the model can tell apart, so skip the in-use case.
+                // Skip a frame past the run that another allocation owns: freeing it
+                // isn't a bad free the allocator can detect.
                 uint64_t end = victim.first + victim.count;
                 if (end == STRESS_FRAMES || !used[end]) {
                     CHECK_EQ(frame_free(fa, frame_phys(fa, victim.first), victim.count + 1),

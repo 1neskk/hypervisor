@@ -1,22 +1,11 @@
-;------------------------------------------------------------------------------
-;
-; Calls the kernel on the processor that runs it, on the kernel's page tables
-; and stack. The kernel never returns here: it resumes the caller as guest 0,
-; at .GuestResume below, with the firmware's state loaded by VM entry. The
-; boot processor and every application processor enter here.
-;
-;------------------------------------------------------------------------------
+; Calls the kernel on every processor. The kernel never returns: it resumes the
+; caller as guest 0 at .GuestResume, with the firmware's state loaded by VM entry.
 
     DEFAULT REL
     SECTION .text
 
-;
-; Where EnterKernel() keeps the firmware's state, at the bottom of its own
-; frame on the firmware stack: BOOT_CALLER_STATE in Include/BootInfo.h, and
-; boot_caller_state_t in the kernel's boot_info.h, which asserts these
-; offsets. Descriptor-table registers are a 2-byte limit followed by an 8-byte
-; base (SGDT, SIDT).
-;
+; Offsets in the save area, BOOT_CALLER_STATE in Include/BootInfo.h. The kernel's
+; boot_info.h asserts them. SGDT and SIDT store a 2-byte limit, then the base.
 %define SAVE_CR0            0
 %define SAVE_CR3            8
 %define SAVE_CR4            16
@@ -36,44 +25,14 @@
 %define SAVE_RESUME_RSP     96
 %define SAVE_SIZE           104
 
-;
-; Segment base MSRs. Loading FS or GS with a selector sets only the low 32
-; bits of its base; these hold all 64 (SDM Vol. 3A, "Segment Loading
-; Instructions in IA-32e Mode"; indices from SDM Vol. 4, "Model-Specific
-; Registers (MSRs)").
-;
+; The full 64-bit bases, which loading a selector into FS or GS can't set.
+; SDM Vol. 3A, "Segment Loading Instructions in IA-32e Mode"
 %define MSR_IA32_FS_BASE        0xC0000100
 %define MSR_IA32_GS_BASE        0xC0000101
 
-;------------------------------------------------------------------------------
-; VOID
-; EFIAPI
-; EnterKernel (
-;   IN UINT64  Cr3,         // rcx: the loader's page tables (Paging.c)
-;   IN UINT64  Entry,       // rdx: kmain, virtual
-;   IN UINT64  StackTop,    // r8:  top of the kernel stack, through the HHDM
-;   IN UINT64  BootInfo     // r9:  BOOT_INFO, through the HHDM
-;   );
-;
-; Called with the Microsoft x64 ABI, it calls the kernel with the System V
-; ABI: BootInfo in rdi, the save area's address in rsi. This code runs from
-; identity-mapped memory, which the firmware's page tables and the loader's
-; both map, so it keeps running across the CR3 switch, and the save area's
-; virtual address is its physical address.
-;
-; The kernel never returns. Guest 0 starts at .GuestResume with RSP at the
-; RFLAGS this function pushed, and with the firmware's CR3, GDT, IDT,
-; selectors, TR, LDTR and FS and GS bases back in place: VM entry loaded them
-; from the save area. The kernel leaves IA32_KERNEL_GS_BASE alone and never
-; uses x87 or SIMD registers, so those are still the caller's. The VMM keeps
-; CR0.NE and CR4.VMXE set underneath, and guest reads of CR0 and CR4 see the
-; firmware's values.
-;
-; Register use:
-;   rbx  the save area
-;   r12  Cr3, r13 Entry, until the call. RDMSR overwrites rcx and rdx.
-;   rax, rcx, rdx  scratch for the MSR reads.
-;------------------------------------------------------------------------------
+; EnterKernel (Cr3 rcx, Entry rdx, StackTop r8, BootInfo r9), Microsoft x64 ABI.
+; Calls Entry (BootInfo rdi, save area rsi), System V. rbx = save area, r12 = Cr3,
+; r13 = Entry. This code is identity-mapped, so it survives the CR3 switch.
 global ASM_PFX(EnterKernel)
 ASM_PFX(EnterKernel):
     push    rbx
@@ -131,19 +90,15 @@ ASM_PFX(EnterKernel):
     mov     rsi, rbx
     call    r13
 
-    ;
-    ; The kernel never returns. If it did, its stack and page tables are
-    ; still loaded and nothing here could undo that.
-    ;
+    ; The kernel never returns. If it did, its stack and page tables are still
+    ; loaded and nothing here could undo that.
 .KernelReturned:
     cli
     hlt
     jmp     .KernelReturned
 
-    ;
-    ; Guest 0 starts here, in VMX non-root operation, on the firmware's
-    ; stack. Interrupts come back with the caller's RFLAGS.
-    ;
+    ; Guest 0 starts here, on the firmware's stack. Interrupts come back with the
+    ; caller's RFLAGS.
 .GuestResume:
     popfq
     pop     r15

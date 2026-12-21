@@ -66,23 +66,16 @@ typedef struct {
     uint64_t log_size;      // bytes, header page included
 } boot_info_t;
 
-// The VMM answers CPUID leaf VMM_CPUID_LEAF with the maximum hypervisor leaf
-// in EAX and "ElfKernelVMM" in EBX, ECX and EDX, so hvboot, run a second
-// time, can tell it is already guest 0. The loader's BootInfo.h has the same
-// values.
+// CPUID leaf VMM_CPUID_LEAF returns "ElfKernelVMM" in EBX, ECX and EDX, so a
+// second hvboot can tell it is already guest 0. BootInfo.h has the same values.
 #define VMM_CPUID_LEAF          0x40000000u
 #define VMM_CPUID_SIGNATURE_EBX 0x4B666C45u // "ElfK"
 #define VMM_CPUID_SIGNATURE_ECX 0x656E7265u // "erne"
 #define VMM_CPUID_SIGNATURE_EDX 0x4D4D566Cu // "lVMM"
 
-// What hvboot's EnterKernel() saved of its caller, the firmware context hvboot
-// runs in, before it switched to the kernel's page tables and stack. kmain
-// gets its physical address (identity-mapped by the firmware) and never
-// returns: the kernel resumes the caller as guest 0, with VM entry loading this
-// state and the guest starting at resume_rip with RSP = resume_rsp, where
-// EnterKernel() pops the registers it pushed and returns to its caller.
-// The loader writes it from X64/Trampoline.nasm (SAVE_*), and its
-// Include/BootInfo.h copies it as BOOT_CALLER_STATE.
+// The firmware context EnterKernel() saved (SAVE_* in X64/Trampoline.nasm). VM
+// entry loads it and starts guest 0 at resume_rip with RSP = resume_rsp. The
+// loader's BootInfo.h copies the layout as BOOT_CALLER_STATE.
 typedef struct __attribute__((packed)) {
     uint64_t cr0;          // as the firmware had them, before the kernel set the VMX-fixed bits
     uint64_t cr3;
@@ -102,9 +95,8 @@ typedef struct __attribute__((packed)) {
     uint64_t resume_rsp;
 } boot_caller_state_t;
 
-// The loader builds these structures from its own copy of the layout
-// (loader/HvBootPkg/Include/BootInfo.h, which asserts the same sizes), so
-// any drift between the two breaks the build instead of the boot.
+// The loader asserts the same sizes on its own copy of these structures, so
+// drift breaks the build instead of the boot.
 _Static_assert(sizeof(boot_mem_region_t)            == 24, "boot_mem_region_t size");
 _Static_assert(sizeof(boot_framebuffer_t)           == 48, "boot_framebuffer_t size");
 _Static_assert(sizeof(boot_info_t)                  == 152, "boot_info_t size");

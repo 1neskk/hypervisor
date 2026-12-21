@@ -10,7 +10,6 @@
 
 static idt_gate_t idt[IDT_ENTRIES] __attribute__((aligned(16)));
 
-// Entry stubs for vectors 0-31 (exception_entry.asm).
 extern const uint64_t exception_stubs[EXCEPTION_VECTORS];
 
 static const char *const exception_names[EXCEPTION_VECTORS] = {
@@ -115,13 +114,9 @@ void exception_dispatch(exception_frame_t *frame) {
     uint64_t cr2 = read_cr2();
     uint64_t vector = frame->vector;
 
-    // Once guest 0 runs on this CPU, NMIs go straight to the guest's IDT in
-    // VMX non-root operation (the VMM sets no NMI exiting). One that arrives
-    // while the CPU is in an exit handler lands here instead, and belongs to
-    // the guest: the exit handler injects it before it resumes the guest
-    // (exit.c). Before the launch, an NMI is a debug request and gets the
-    // report below. GS base points at this CPU's area whenever this IDT is
-    // loaded, so this_cpu() is safe here.
+    // NMIs aren't intercepted, so one that lands here after launch hit an exit
+    // handler. It belongs to guest 0, and exit.c injects it before resuming.
+    // Before launch, an NMI is a debug request and gets the report below.
     if (vector == VECTOR_NMI && __atomic_load_n(&this_cpu()->guest_launched, __ATOMIC_RELAXED)) {
         __atomic_store_n(&this_cpu()->nmi_pending, true, __ATOMIC_RELAXED);
         return;

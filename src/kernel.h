@@ -50,9 +50,8 @@ typedef struct __attribute__((packed)) __attribute__((aligned(8))) {
 #define SELECTOR_TI         0x0004u // 1: the selector indexes the LDT
 #define SELECTOR_INDEX_MASK 0xFFF8u // the descriptor's byte offset in its table
 
-// gdt_entry_t.flags_limit_high: limit bits 19:16 in its low nibble, the AVL,
-// L, D/B and G flags in its high one. With G set, the limit counts 4 KiB
-// units. SDM Vol. 3A, "Segment Descriptors".
+// gdt_entry_t.flags_limit_high: limit bits 19:16, then AVL, L, D/B and G. With G
+// set, the limit counts 4 KiB units. SDM Vol. 3A, "Segment Descriptors"
 #define DESC_LIMIT_HIGH_MASK   0x0Fu
 #define DESC_LIMIT_HIGH_SHIFT  16
 #define DESC_FLAGS_MASK        0xF0u
@@ -60,10 +59,9 @@ typedef struct __attribute__((packed)) __attribute__((aligned(8))) {
 #define DESC_PAGE_LIMIT_SHIFT  12
 #define DESC_PAGE_LIMIT_LOW    0xFFFu
 
-// A segment limit as a segment register holds it, against its G bit: bits
-// 11:0 all 1 unless G is 0, and bits 31:20 all 0 unless G is 1. The limit of
-// GDTR and IDTR has 16 bits. SDM Vol. 3C, "Checks on Guest Segment Registers"
-// and "Checks on Guest Descriptor-Table Registers".
+// Limit bits 11:0 must be all 1 unless G is 0, and bits 31:20 all 0 unless G is
+// 1. SDM Vol. 3C, "Checks on Guest Segment Registers" and "Checks on Guest
+// Descriptor-Table Registers"
 #define SEGMENT_LIMIT_PAGE_BITS    0x00000FFFu
 #define SEGMENT_LIMIT_HIGH_BITS    0xFFF00000u
 #define DESCRIPTOR_TABLE_LIMIT_MAX 0xFFFFu

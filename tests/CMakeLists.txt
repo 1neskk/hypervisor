@@ -1,6 +1,5 @@
-# Host unit tests: hardware-independent kernel sources compiled with the
-# system compiler and libc, under ASan and UBSan. Built by `make test` into
-# build/test and run with ctest.
+# Hardware-independent kernel sources, compiled with the system compiler and libc
+# under ASan and UBSan.
 cmake_minimum_required(VERSION 3.25)
 
 project(hypervisor_tests LANGUAGES C)
@@ -27,8 +26,8 @@ add_compile_options(
 )
 add_link_options(-fsanitize=address,undefined)
 
-# add_host_test(<name> <sources>...): one executable per test, with the
-# kernel's src/ on the include path so kernel headers resolve as in the kernel.
+# Usage: add_host_test(<name> <sources>...). src/ is on the include path, so kernel
+# headers resolve as in the kernel.
 function(add_host_test name)
   add_executable(${name} ${ARGN})
   target_include_directories(${name} PRIVATE ${KERNEL_SRC} ${CMAKE_CURRENT_SOURCE_DIR})

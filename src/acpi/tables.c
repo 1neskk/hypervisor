@@ -1,8 +1,6 @@
 #include "acpi/tables.h"
 
-// Loads from addresses with no alignment guarantee, such as XSDT entries.
-// Packed tells the compiler the field may sit anywhere; x86 reads it with an
-// ordinary mov either way.
+// Packed, because table entries such as the XSDT's have no alignment guarantee.
 typedef struct __attribute__((packed)) {
     uint32_t value;
 } unaligned_u32_t;
@@ -29,10 +27,9 @@ bool acpi_checksum_ok(const void *data, uint64_t len) {
     return sum == 0;
 }
 
-// Checks the RSDP and records which root table it points at.
 static kstatus_t check_rsdp(acpi_tables_t *tables, uint64_t rsdp_phys) {
-    // An ACPI 1.0 RSDP is only 20 bytes long. Read those first, and the rest
-    // only once the revision says it exists.
+    // An ACPI 1.0 RSDP is only 20 bytes, so read those first, and the rest only
+    // once the revision says it exists.
     const acpi_rsdp_t *rsdp = tables->map(tables->map_ctx, rsdp_phys, ACPI_RSDP_V1_SIZE);
     if (!rsdp || !signature_is(rsdp->signature, ACPI_RSDP_SIGNATURE, sizeof rsdp->signature)) {
         return KSTATUS_MALFORMED;
@@ -58,8 +55,7 @@ static kstatus_t check_rsdp(acpi_tables_t *tables, uint64_t rsdp_phys) {
     if (!rsdp || rsdp->length < sizeof *rsdp) {
         return KSTATUS_MALFORMED;
     }
-    // A later revision may grow the structure, and the extended checksum
-    // covers whatever length it states.
+    // The extended checksum covers whatever length the structure states.
     uint32_t length = rsdp->length;
     rsdp = tables->map(tables->map_ctx, rsdp_phys, length);
     if (!rsdp) {
@@ -69,8 +65,8 @@ static kstatus_t check_rsdp(acpi_tables_t *tables, uint64_t rsdp_phys) {
         return KSTATUS_BAD_CHECKSUM;
     }
 
-    // ACPI 6.5, "Extended System Description Table (XSDT)": an OS must use the
-    // XSDT when there is one. The RSDT stays only for ACPI 1.0 operating systems.
+    // An OS must use the XSDT when there is one.
+    // ACPI 6.5, "Extended System Description Table (XSDT)"
     if (rsdp->xsdt_phys) {
         tables->root_phys = rsdp->xsdt_phys;
         tables->xsdt = true;
@@ -125,7 +121,7 @@ kstatus_t acpi_table_map(const acpi_tables_t *tables, uint64_t phys, const char 
         return KSTATUS_MALFORMED;
     }
 
-    // The header first, to learn the length; then the whole table.
+    // Map the header first, to learn the length.
     const acpi_sdt_header_t *table = tables->map(tables->map_ctx, phys, sizeof *table);
     if (!table) {
         return KSTATUS_MALFORMED;

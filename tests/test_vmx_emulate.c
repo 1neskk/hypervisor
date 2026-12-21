@@ -73,8 +73,7 @@ static void test_exception_info(void) {
 #define CS_AR_32 0xC09Bu // 32-bit code, or compatibility mode under EFER.LMA
 #define CS_AR_16 0x009Bu // real mode
 
-// Linux's CR0 in 64-bit mode, and that without NE, which is the write that
-// makes a MOV to CR0 exit.
+// Clearing NE is the write that makes a MOV to CR0 exit.
 #define CR0_LINUX 0x80050033ull
 #define CR0_NO_NE (CR0_LINUX & ~CR0_NE)
 
@@ -161,8 +160,8 @@ static void test_cr0_paging(void) {
     EXPECT_DONE(&guest, paging, .cr0 = paging);
 }
 
-// Outside 64-bit mode the instruction takes 32 bits of the register, and the
-// rest can hold anything 64-bit code left there.
+// Outside 64-bit mode only 32 bits of the register count, and the rest can hold
+// anything 64-bit code left there.
 static void test_cr0_operand_size(void) {
     EXPECT_DONE(&compat_mode, UPPER_BITS | CR0_NO_NE, .cr0 = CR0_NO_NE, .efer = compat_mode.efer);
     EXPECT_DONE(&protected_mode, UPPER_BITS | CR0_PE | CR0_ET, .cr0 = CR0_PE | CR0_ET);

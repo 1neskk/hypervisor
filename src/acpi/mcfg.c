@@ -1,7 +1,6 @@
 #include "acpi/mcfg.h"
 
-// The window must end at or below 2^64. Base 0 is rejected too: firmware
-// leaves an unused structure zeroed, and nothing decodes config space there.
+// Rejects base 0 too: firmware leaves an unused structure zeroed.
 static bool allocation_ok(const mcfg_allocation_t *alloc) {
     if (alloc->bus_start > alloc->bus_end || alloc->base_phys == 0) {
         return false;
@@ -25,8 +24,8 @@ kstatus_t mcfg_parse(const acpi_mcfg_t *mcfg, mcfg_ecam_t *out, size_t cap, uint
     uint32_t count = bytes / (uint32_t)sizeof(mcfg_allocation_t);
     const mcfg_allocation_t *allocs = (const mcfg_allocation_t *)((const uint8_t *)mcfg + sizeof(acpi_mcfg_t));
 
-    // Every window is checked before any is copied, so a malformed table
-    // leaves out untouched.
+    // Check every window before copying any, so a malformed table leaves out
+    // untouched.
     for (uint32_t i = 0; i < count; i++) {
         if (!allocation_ok(&allocs[i])) {
             return KSTATUS_MALFORMED;

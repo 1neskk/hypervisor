@@ -22,13 +22,13 @@
 #include "vmx/instr.h"
 #include "vmx/vmcs.h"
 
-// The boot CPU's VMX capabilities. Every core should report the same.
+// The boot CPU's. Every core should report the same.
 static vmx_caps_t vmx_caps;
 
 // MAXPHYADDR, from CPUID.
 static uint32_t phys_bits;
 
-// Guest 0's EPT: every CPU's VMCS points at it.
+// Every CPU's VMCS points at it.
 static pagetable_t guest0_ept;
 
 // What every CPU's VMCS shares, worked out once on the boot CPU.
@@ -42,8 +42,7 @@ static struct {
     uint64_t msr_bitmap_phys;
 } vmcs_config;
 
-// The most VMM blocks boot_info's memory map can list: hvboot hands over at
-// most HVBOOT_MAX_BLOCKS (HvBoot.h).
+// hvboot hands over at most HVBOOT_MAX_BLOCKS (HvBoot.h).
 #define VMM_BLOCKS_MAX 64
 
 static kstatus_t check_cpu(void) {
@@ -190,8 +189,8 @@ static bool vmm_block(uint32_t type) {
            || type == boot_mem_type_vmm_pool || type == boot_mem_type_log;
 }
 
-// Guest 0 owns all of physical memory except the blocks hvboot handed to the
-// VMM (invariant 6). The map lists them sorted and apart from each other.
+// Guest 0 owns all memory except the blocks hvboot gave the VMM (invariant 6).
+// The map lists them sorted and apart from each other.
 static kstatus_t collect_vmm_blocks(const boot_info_t *boot_info, ept_hole_t *holes, size_t *count) {
     const boot_mem_region_t *map = phys_to_virt(boot_info->mem_map);
     size_t n = 0;
@@ -287,12 +286,9 @@ static uint32_t optional(vmx_ctl_cap_t cap, uint32_t controls) {
     return controls & cap.may_be_1;
 }
 
-// The controls every CPU's VMCS uses. Guest 0 runs on bare metal in all but
-// name, so almost nothing exits: no external-interrupt, NMI, HLT, MWAIT, I/O,
-// CR3 or descriptor-table exiting, and an MSR bitmap of zeros. What exits is
-// listed at the top of exit.c. SDM Vol. 3C, "Pin-Based VM-Execution Controls",
-// "Processor-Based VM-Execution Controls", "VM-Exit Controls" and "VM-Entry
-// Controls".
+// Guest 0 runs almost as on bare metal, so little exits (exit.c lists it).
+// SDM Vol. 3C, "Pin-Based VM-Execution Controls", "Processor-Based VM-Execution
+// Controls", "VM-Exit Controls" and "VM-Entry Controls"
 static kstatus_t choose_controls(void) {
     const vmx_caps_t *caps = &vmx_caps;
     kstatus_t status = ctl("pin-based controls", caps->pinbased, 0,
@@ -311,9 +307,8 @@ static kstatus_t choose_controls(void) {
                      &vmcs_config.proc);
     }
     if (kstatus_succeeded(status)) {
-        // RDTSCP, INVPCID, XSAVES and the user-wait instructions raise #UD in
-        // the guest unless their control is set; VPID keeps guest TLB entries
-        // across exits. None of the secondary controls is default1.
+        // The optional instructions raise #UD in the guest unless their control is
+        // set, and VPID keeps guest TLB entries across exits.
         uint32_t want = VMX_PROC2_EPT | VMX_PROC2_UNRESTRICTED_GUEST
                         | optional(caps->procbased2, VMX_PROC2_VPID | VMX_PROC2_RDTSCP | VMX_PROC2_INVPCID
                                                          | VMX_PROC2_XSAVES | VMX_PROC2_USER_WAIT_PAUSE);
@@ -338,9 +333,8 @@ static kstatus_t choose_controls(void) {
         return status;
     }
 
-    // Emulating INIT parks an AP in the wait-for-SIPI activity state, and the
-    // exit handlers rely on VM exits keeping "IA-32e mode guest" in step with
-    // the guest's EFER.LMA when it changes paging mode by itself.
+    // Emulated INIT parks an AP in wait-for-SIPI, and the exit handlers need
+    // "IA-32e mode guest" to follow the guest's EFER.LMA.
     if (!(caps->misc & VMX_MISC_ACTIVITY_WAIT_FOR_SIPI) || !(caps->misc & VMX_MISC_STORES_LMA)) {
         puts("[vmx] ERROR: The CPU lacks the wait-for-SIPI activity state or doesn't store EFER.LMA on exits.\n");
         return KSTATUS_NOT_SUPPORTED;
@@ -360,8 +354,8 @@ kstatus_t vmm_init(const boot_info_t *boot_info) {
         return status;
     }
 
-    // The capability MSRs are readable even when firmware locked VMXON off,
-    // so the report still comes out in that case.
+    // The capability MSRs are readable even with VMXON locked off, so the
+    // report still comes out in that case.
     kstatus_t feature_control_status = check_feature_control();
 
     status = vmx_caps_read(&vmx_caps, rdmsr);
@@ -391,13 +385,9 @@ kstatus_t vmm_init(const boot_info_t *boot_info) {
         return status;
     }
 
-    // Guest 0 owns the machine's MSRs, so its bits are all zeros and nothing in
-    // the two ranges it covers exits, except one: a write to the x2APIC ICR,
-    // where a SIPI can only be seen before it is lost (startup.h). The few MSRs
-    // the VMM changes in VMX transitions, it saves and loads through the VMCS.
-    // A microcode update through IA32_BIOS_UPDT_TRIG does nothing in VMX
-    // non-root operation (SDM Vol. 3C, "Changes to Instruction Behavior in VMX
-    // Non-Root Operation").
+    // All zeros, so no MSR in the two ranges exits, except writes to the x2APIC
+    // ICR (startup.h). IA32_BIOS_UPDT_TRIG does nothing in non-root operation.
+    // SDM Vol. 3C, "Changes to Instruction Behavior in VMX Non-Root Operation"
     status = pmm_alloc(1, PAGE_SIZE, &vmcs_config.msr_bitmap_phys);
     if (kstatus_failed(status)) {
         puts("[vmx] ERROR: No memory for the MSR bitmap.\n");
@@ -424,8 +414,7 @@ void vmm_flush_guest_tlb(void) {
     }
 }
 
-// The entry checker reads through this. A field this CPU lacks reads as 0,
-// after vmx_check() reported the failed VMREAD.
+// A field this CPU lacks reads as 0, after vmx_check() reported it.
 static uint64_t vmcs_read_for_check(uint32_t field) {
     uint64_t value = 0;
     if (kstatus_failed(vmx_vmread(field, &value))) {
@@ -469,8 +458,7 @@ kstatus_t vmm_cpu_on(void) {
         return status;
     }
 
-    // Firmware sets IA32_FEATURE_CONTROL on every core, but each core has its
-    // own copy, so each one checks its own.
+    // Each core has its own copy, so each one checks its own.
     uint64_t feature_control = rdmsr(IA32_FEATURE_CONTROL);
     uint64_t wanted;
     status = vmx_feature_control_value(feature_control, &wanted);
@@ -495,8 +483,8 @@ kstatus_t vmm_cpu_on(void) {
         puts(".\n");
         return KSTATUS_NOT_SUPPORTED;
     }
-    // The design assumes every core has the same VMX features, P-cores and
-    // E-cores alike, and builds one set of controls from the boot CPU's.
+    // The design builds one set of controls from the boot CPU's capabilities and
+    // uses it on P-cores and E-cores alike.
     if (!vmx_caps_equal(&caps, &vmx_caps)) {
         puts("[vmx] WARNING: The VMX capabilities of ");
         put_cpu(cpu);
@@ -535,8 +523,7 @@ kstatus_t vmm_cpu_on(void) {
 
 // Guest 0's launch ---------------------------------------------------------
 
-// One segment register as the VMCS guest-state area holds it: the selector
-// and the descriptor cache. SDM Vol. 3C, "Guest Register State".
+// A selector and its descriptor cache. SDM Vol. 3C, "Guest Register State"
 typedef struct {
     uint16_t selector;
     uint64_t base;
@@ -544,10 +531,9 @@ typedef struct {
     uint32_t access_rights;
 } segment_t;
 
-// What the CPU's descriptor cache holds for `selector`, which the firmware
-// loaded from its GDT: the descriptor, unpacked into VMX's format. `system`
-// marks a 16-byte LDT or TSS descriptor. A null selector is an unusable
-// segment. The firmware's GDT is firmware data, so every read is checked.
+// The descriptor behind selector, in VMX's format. `system` marks a 16-byte LDT
+// or TSS descriptor, and a null selector gives an unusable segment. The GDT is
+// firmware data, so every read is checked.
 static kstatus_t firmware_segment(const boot_caller_state_t *caller, uint16_t selector, bool system,
                                   segment_t *out) {
     *out = (segment_t){.selector = selector, .access_rights = VMX_AR_UNUSABLE};
@@ -586,12 +572,9 @@ static kstatus_t firmware_segment(const boot_caller_state_t *caller, uint16_t se
     return KSTATUS_SUCCESS;
 }
 
-// The firmware's segment registers, as VM entry has to find them. A loaded
-// code or data descriptor is accessed: the CPU set the bit when it loaded it,
-// unless the GDT was read-only. TR has to be a busy TSS, and firmware that
-// never loaded a TSS, as OVMF's boot CPU, gets a minimal one at 0 that nothing
-// reads: the firmware runs at CPL 0 with no IST entries in use. SDM Vol. 3C,
-// "Checks on Guest Segment Registers".
+// VM entry needs accessed code and data segments, and a busy TSS in TR. Firmware
+// with no TSS, as OVMF's boot CPU, gets a minimal one at 0 that nothing reads.
+// SDM Vol. 3C, "Checks on Guest Segment Registers"
 static kstatus_t firmware_segments(const boot_caller_state_t *caller, segment_t *cs, segment_t *ss, segment_t *ds,
                                    segment_t *es, segment_t *fs, segment_t *gs, segment_t *tr, segment_t *ldtr) {
     struct {
@@ -650,17 +633,14 @@ static inline uint64_t read_idtr_base(void) {
     return idtr.base;
 }
 
-// The VM-execution, VM-exit and VM-entry control fields. SDM Vol. 3C,
-// "VM-Execution Control Fields".
+// SDM Vol. 3C, "VM-Execution Control Fields"
 static kstatus_t write_controls(const boot_caller_state_t *caller, uint64_t guest_efer) {
     const vmx_caps_t *caps = &vmx_caps;
     uint32_t entry = vmcs_config.entry | ((guest_efer & IA32_EFER_LMA) ? VMX_ENTRY_IA32E_MODE_GUEST : 0);
 
-    // The VMM owns the CR0 and CR4 bits VMX operation fixes, except CR0.PE
-    // and CR0.PG, which unrestricted guest gives back: guest reads of them
-    // come from the read shadows, which hold the firmware's own CR0 and CR4,
-    // and guest writes that change them exit (exit.c). SDM Vol. 3C, "Guest/
-    // Host Masks and Read Shadows for CR0 and CR4".
+    // The VMM owns the bits VMX fixes, except CR0.PE and PG. Guest reads get the
+    // firmware's values from the shadows, and guest writes that change them exit.
+    // SDM Vol. 3C, "Guest/Host Masks and Read Shadows for CR0 and CR4"
     uint64_t cr0_mask = (caps->cr0_fixed0 | ~caps->cr0_fixed1) & ~(CR0_PE | CR0_PG);
     uint64_t cr4_mask = caps->cr4_fixed0 | ~caps->cr4_fixed1;
 
@@ -696,10 +676,9 @@ static kstatus_t write_controls(const boot_caller_state_t *caller, uint64_t gues
     return status;
 }
 
-// What every VM exit on this CPU loads: the VMM's page tables and this CPU's
-// GDT, TSS, IDT, GS base and host stack. SDM Vol. 3C, "Host-State Area".
-// CR4.OSXSAVE lets exit handlers execute XSETBV for the guest; CET and PKS
-// would need state the VMM doesn't load.
+// What every VM exit on this CPU loads. CR4.OSXSAVE lets handlers run XSETBV for
+// the guest. CET and PKS would need state the VMM doesn't load.
+// SDM Vol. 3C, "Host-State Area"
 static kstatus_t write_host_state(percpu_t *cpu) {
     uint64_t host_cr4 = read_cr4() & ~(CR4_CET | CR4_PKS);
     if (cpuid(CPUID_LEAF_FEATURES, 0).ecx & CPUID_FEATURES_ECX_XSAVE) {
@@ -734,8 +713,8 @@ static kstatus_t write_host_state(percpu_t *cpu) {
 }
 
 static void segment_fields(vmcs_field_t *fields, uint32_t selector_field, const segment_t *segment) {
-    // A segment's base, limit and access-rights fields sit at fixed distances
-    // from its selector field: SDM Vol. 3D, "Field Encoding in VMCS".
+    // These fields sit at fixed distances from the selector's.
+    // SDM Vol. 3D, "Field Encoding in VMCS"
     uint32_t index = selector_field - VMCS_GUEST_ES_SEL;
     fields[0] = (vmcs_field_t){selector_field, segment->selector};
     fields[1] = (vmcs_field_t){VMCS_GUEST_ES_BASE + index, segment->base};
@@ -743,10 +722,9 @@ static void segment_fields(vmcs_field_t *fields, uint32_t selector_field, const 
     fields[3] = (vmcs_field_t){VMCS_GUEST_ES_AR + index, segment->access_rights};
 }
 
-// The firmware as it stood in EnterKernel(), which VM entry loads: the caller
-// state hvboot saved, and the MSRs and DR7 the kernel never changed. RFLAGS
-// is 2: EnterKernel() pops the caller's own RFLAGS first thing. SDM Vol. 3C,
-// "Guest-State Area".
+// The firmware as it stood in EnterKernel(). The kernel never changed the MSRs
+// and DR7 read here. RFLAGS is 2, because EnterKernel() pops the caller's own.
+// SDM Vol. 3C, "Guest-State Area"
 static kstatus_t write_guest_state(const boot_caller_state_t *caller, uint64_t guest_efer) {
     const vmx_caps_t *caps = &vmx_caps;
     segment_t cs, ss, ds, es, fs, gs, tr, ldtr;
@@ -796,10 +774,9 @@ static kstatus_t write_guest_state(const boot_caller_state_t *caller, uint64_t g
 }
 
 static kstatus_t flush_guest_translations(void) {
-    // Translations left from before, by an earlier VMM or firmware, under
-    // this EPTP or VPID would outlive the switch. SDM Vol. 3A, "Invalidation
-    // of TLBs and Paging-Structure Caches", and Vol. 3C, "Guidelines for Use
-    // of the INVEPT Instruction".
+    // Drop translations that earlier software left under this EPTP or VPID.
+    // SDM Vol. 3A, "Invalidation of TLBs and Paging-Structure Caches", Vol. 3C,
+    // "Guidelines for Use of the INVEPT Instruction"
     kstatus_t status = KSTATUS_SUCCESS;
     if (vmx_caps.ept_vpid_cap & VMX_EPT_INVEPT_ALL_CONTEXT) {
         status = vmx_invept(VMX_INVEPT_ALL_CONTEXT, 0);
@@ -821,16 +798,12 @@ static uint32_t launched_count(void) {
     return launched;
 }
 
-// How long an AP waits, in TSC ticks, for the INIT it sent itself to arrive:
-// about 280 microseconds on the target, where an IPI takes under one.
+// About 280 microseconds on the target, where an IPI takes under one.
 #define PROBE_WAIT_TICKS 1000000u
 
-// The mailbox in startup.h needs one thing from the CPU that the SDM only half
-// says: an INIT that arrives in VMX root operation is "blocked" (Vol. 3C,
-// "Restrictions on VMX Operation"), and has to be held until the next VM entry,
-// not dropped. So each AP sends itself one here. Its first VM exit then has to
-// be that INIT, before the guest ran an instruction, and the exit handler says
-// whether it was. Not on the boot processor, where INIT may reset the platform.
+// Checks that VMX root operation holds an INIT until VM entry, as startup.h
+// needs. The SDM only says "blocked". Not on the boot CPU, where INIT may reset
+// the platform. SDM Vol. 3C, "Restrictions on VMX Operation"
 static void send_init_probe(percpu_t *cpu, uint64_t guest_rip) {
     if (kstatus_failed(apic_send_ipi(cpu->apic_id, ICR_DELIVERY_INIT))) {
         puts("[vmx] WARNING: The VMM can't reach the local APIC to check that INIT is held.\n");
@@ -853,8 +826,8 @@ kstatus_t vmm_cpu_launch(const boot_caller_state_t *caller) {
         puts("[vmx] ERROR: No memory for the VMCS.\n");
         return status;
     }
-    // A VMCS starts with the revision ID, like the VMXON region (SDM Vol. 3C,
-    // "VMCS Region"). VMCLEAR then initializes it and VMPTRLD makes it current.
+    // VMCLEAR initializes the rest and VMPTRLD makes it current.
+    // SDM Vol. 3C, "VMCS Region"
     *(volatile uint32_t *)phys_to_virt(vmcs_phys) = vmx_basic_revision(vmx_caps.basic);
     status = vmx_vmclear(vmcs_phys);
     if (kstatus_succeeded(status)) {
@@ -881,8 +854,8 @@ kstatus_t vmm_cpu_launch(const boot_caller_state_t *caller) {
         return status;
     }
 
-    // The hardware has the last word on what VM entry accepts; the checker
-    // only explains a refusal, so a problem it finds here is a warning.
+    // Only a warning: the hardware has the last word on VM entry, and the
+    // checker just explains a refusal.
     vmx_entry_problem_t problem;
     if (vmx_entry_check(&vmx_caps, phys_bits, vmcs_read_for_check, &problem)) {
         puts("[vmx] WARNING: The entry checker expects VMLAUNCH to fail:\n");

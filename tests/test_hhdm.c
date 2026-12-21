@@ -1,9 +1,8 @@
 #include "mm/hhdm.h"
 #include "test.h"
 
-// A memory map shaped like a desktop's: RAM below 1 MiB, RAM up to the PCI hole
-// at 2 GiB, the flash window at the top of the 32-bit space, and RAM remapped
-// above 4 GiB, ending at 34 GiB + 1 MiB (not on a 2 MiB boundary).
+// Shaped like a desktop's: RAM below 1 MiB, RAM up to 2 GiB, the flash window, and
+// RAM above 4 GiB, ending off a 2 MiB boundary.
 static const boot_mem_region_t map[] = {
     {.base = 0x0,         .size = 0x9F000,     .type = boot_mem_type_usable},
     {.base = 0x100000,    .size = 0x7FF00000,  .type = boot_mem_type_usable},
@@ -33,8 +32,8 @@ static void test_covers_the_map(void) {
     CHECK_EQ(span, MAP_TOP_ROUNDED);
 }
 
-// A GOP framebuffer in a 64-bit BAR sits above every region of the map, and the
-// map does not list it. The HHDM has to reach it anyway, as the loader's did.
+// A GOP framebuffer in a 64-bit BAR sits above every region, and the map doesn't
+// list it. The HHDM has to reach it anyway.
 static void test_covers_a_framebuffer_above_the_map(void) {
     boot_framebuffer_t framebuffer = {
         .base = 0x4000000000ull,  // 256 GiB

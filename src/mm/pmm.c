@@ -31,7 +31,6 @@ kstatus_t pmm_init(const boot_info_t *boot_info) {
         return KSTATUS_INVALID_ARGUMENT;
     }
 
-    // The bitmap goes at the start of the pool, written through the HHDM.
     kstatus_t status = frame_alloc_init(&pool, base, size, phys_to_virt(base));
     if (kstatus_failed(status)) {
         puts("[pmm] ERROR: the VMM pool is unaligned or too small\n");
@@ -78,8 +77,8 @@ kstatus_t pmm_self_test(void) {
     const uint64_t free_before = pool.free_frames;
     uint64_t first, again, block;
 
-    // One frame: dirty all of it through the HHDM and free it. First fit
-    // hands the same frame back, which must then read as zeros.
+    // Dirty a frame and free it. First fit hands the same one back, which must
+    // then read as zeros.
     kstatus_t status = pmm_alloc(1, PAGE_SIZE, &first);
     if (kstatus_failed(status)) {
         return status;
@@ -101,7 +100,6 @@ kstatus_t pmm_self_test(void) {
         }
     }
 
-    // A 2 MiB block aligned for a large page, written at its last byte.
     status = pmm_alloc(PAGE_SIZE_2M / PAGE_SIZE, PAGE_SIZE_2M, &block);
     if (kstatus_failed(status)) {
         return status;

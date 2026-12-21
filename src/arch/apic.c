@@ -6,9 +6,8 @@ bool apic_in_x2apic_mode(void) {
     return rdmsr(IA32_APIC_BASE) & IA32_APIC_BASE_EXTD;
 }
 
-// A WRMSR to an x2APIC register may complete before earlier stores are visible
-// to other processors, unlike other WRMSRs. SDM Vol. 3A, "MSR Access in x2APIC
-// Mode".
+// Unlike other WRMSRs, one to an x2APIC register may complete before earlier
+// stores are visible to other CPUs. SDM Vol. 3A, "MSR Access in x2APIC Mode"
 static void order_stores_before_icr(void) {
     __asm__ volatile("mfence; lfence" : : : "memory");
 }
@@ -27,8 +26,7 @@ kstatus_t apic_send_ipi(uint32_t apic_id, uint32_t command) {
         return KSTATUS_SUCCESS;
     }
 
-    // The MTRRs make this page uncacheable, which wins over the HHDM's
-    // write-back mapping.
+    // The MTRRs make this page UC, which wins over the HHDM's write-back mapping.
     uint64_t apic_phys = base & IA32_APIC_BASE_ADDR_MASK;
     if (apic_id > UINT8_MAX || !hhdm_covers(apic_phys, XAPIC_SIZE)) {
         return KSTATUS_NOT_SUPPORTED;

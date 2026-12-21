@@ -6,8 +6,8 @@ static uint64_t gate_handler(const idt_gate_t *gate) {
     return (uint64_t)gate->offset_high << 32 | (uint64_t)gate->offset_mid << 16 | gate->offset_low;
 }
 
-// The exact bytes the CPU reads, so a field-order or bit-split mistake fails
-// here instead of as a triple fault.
+// The exact bytes the CPU reads, so a wrong field order or bit split fails here
+// instead of as a triple fault.
 static void test_make_gate_layout(void) {
     idt_gate_t gate = idt_make_gate(0xFFFFFFFF80123456, 0x08, IST_DF, IDT_GATE_TYPE_INTERRUPT);
     const uint8_t expected[16] = {

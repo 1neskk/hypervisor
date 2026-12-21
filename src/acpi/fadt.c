@@ -1,11 +1,9 @@
 #include "acpi/fadt.h"
 #include "mem.h"
 
-// ACPI 6.5, "Fixed ACPI Description Table (FADT)": when an X_ field's address
-// is nonzero, OSPM must ignore the 32-bit field it replaces. Otherwise the
-// legacy field is an I/O port, len bytes wide; it becomes a System I/O GAS
-// with an undefined access size, as ACPICA converts it. False when len bytes
-// don't fit the GAS's 8-bit width, which no real register block needs.
+// A nonzero X_ address replaces the 32-bit field. Otherwise the legacy I/O port
+// becomes a GAS with undefined access size. False when len overflows its width.
+// ACPI 6.5, "Fixed ACPI Description Table (FADT)"
 static bool pick_block(const acpi_gas_t *x_block, uint32_t port, uint8_t len, acpi_gas_t *out) {
     if (x_block->address != 0) {
         *out = *x_block;
@@ -35,8 +33,8 @@ kstatus_t fadt_parse(const acpi_sdt_header_t *table, fadt_info_t *info) {
         return KSTATUS_MALFORMED;
     }
 
-    // Older revisions are shorter: copy what the table has into a zeroed
-    // revision 6 layout, so a field it doesn't have reads as 0.
+    // Older revisions are shorter. Copying into a zeroed revision 6 layout makes
+    // the fields they lack read as 0.
     acpi_fadt_t fadt;
     memset(&fadt, 0, sizeof fadt);
     memcpy(&fadt, table, length < sizeof fadt ? length : sizeof fadt);

@@ -1,21 +1,17 @@
 #ifndef VMX_VMCS_H
 #define VMX_VMCS_H
 
-// VMCS control fields: the bit of each control the VMM reads or sets. The VMX
-// capability MSRs (vmx/caps.h) say which of them a CPU lets software set.
-// Then the encodings of the VMCS fields the VMM reads or writes.
+// The capability MSRs (vmx/caps.h) say which controls a CPU lets software set.
 
-// Pin-based VM-execution controls (32 bits): asynchronous events.
-// SDM Vol. 3C, "Pin-Based VM-Execution Controls".
+// Asynchronous events. SDM Vol. 3C, "Pin-Based VM-Execution Controls"
 #define VMX_PIN_EXTERNAL_INTERRUPT_EXITING (1u << 0) // external interrupts cause VM exits instead of going through the guest IDT
-#define VMX_PIN_NMI_EXITING                (1u << 3) // NMIs cause VM exits
+#define VMX_PIN_NMI_EXITING                (1u << 3)
 #define VMX_PIN_VIRTUAL_NMIS               (1u << 5) // NMI blocking in the guest is virtual, and NMI-window exiting works
 #define VMX_PIN_PREEMPTION_TIMER           (1u << 6) // the VMX-preemption timer counts down in non-root operation and exits at 0
-#define VMX_PIN_POSTED_INTERRUPTS          (1u << 7) // an interrupt with the posted-interrupt notification vector updates the virtual APIC instead of exiting
+#define VMX_PIN_POSTED_INTERRUPTS          (1u << 7) // interrupts with the notification vector update the virtual APIC instead of exiting
 
-// Primary processor-based VM-execution controls (32 bits): synchronous events,
-// mostly instructions that exit.
-// SDM Vol. 3C, "Processor-Based VM-Execution Controls".
+// Mostly instructions that exit.
+// SDM Vol. 3C, "Processor-Based VM-Execution Controls"
 #define VMX_PROC_INTERRUPT_WINDOW_EXITING (1u << 2)  // exit as soon as the guest can take an interrupt (RFLAGS.IF = 1, no blocking)
 #define VMX_PROC_TSC_OFFSETTING           (1u << 3)  // RDTSC, RDTSCP and IA32_TIME_STAMP_COUNTER reads add the VMCS TSC offset
 #define VMX_PROC_HLT_EXITING              (1u << 7)
@@ -24,11 +20,11 @@
 #define VMX_PROC_RDPMC_EXITING            (1u << 11)
 #define VMX_PROC_RDTSC_EXITING            (1u << 12)
 #define VMX_PROC_CR3_LOAD_EXITING         (1u << 15) // MOV to CR3 exits unless the value matches a CR3-target value
-#define VMX_PROC_CR3_STORE_EXITING        (1u << 16) // MOV from CR3 exits
-#define VMX_PROC_TERTIARY_CONTROLS        (1u << 17) // the tertiary controls are used
+#define VMX_PROC_CR3_STORE_EXITING        (1u << 16)
+#define VMX_PROC_TERTIARY_CONTROLS        (1u << 17)
 #define VMX_PROC_CR8_LOAD_EXITING         (1u << 19)
 #define VMX_PROC_CR8_STORE_EXITING        (1u << 20)
-#define VMX_PROC_TPR_SHADOW               (1u << 21) // TPR virtualization through the virtual-APIC page; the base of APIC virtualization
+#define VMX_PROC_TPR_SHADOW               (1u << 21) // TPR virtualization through the virtual-APIC page
 #define VMX_PROC_NMI_WINDOW_EXITING       (1u << 22)
 #define VMX_PROC_MOV_DR_EXITING           (1u << 23)
 #define VMX_PROC_UNCONDITIONAL_IO_EXITING (1u << 24) // every I/O instruction exits; ignored when the I/O bitmaps are used
@@ -37,11 +33,10 @@
 #define VMX_PROC_MSR_BITMAPS              (1u << 28) // the 4 KiB MSR bitmap picks which RDMSR and WRMSR exit; without it, all do
 #define VMX_PROC_MONITOR_EXITING          (1u << 29)
 #define VMX_PROC_PAUSE_EXITING            (1u << 30)
-#define VMX_PROC_SECONDARY_CONTROLS       (1u << 31) // the secondary controls are used
+#define VMX_PROC_SECONDARY_CONTROLS       (1u << 31)
 
-// Secondary processor-based VM-execution controls (32 bits). They apply only
-// while VMX_PROC_SECONDARY_CONTROLS is 1.
-// SDM Vol. 3C, "Processor-Based VM-Execution Controls".
+// Apply only while VMX_PROC_SECONDARY_CONTROLS is 1.
+// SDM Vol. 3C, "Processor-Based VM-Execution Controls"
 #define VMX_PROC2_VIRTUALIZE_APIC_ACCESSES  (1u << 0)  // guest accesses to the APIC-access page go to the virtual APIC
 #define VMX_PROC2_EPT                       (1u << 1)  // guest-physical addresses go through the EPT
 #define VMX_PROC2_DESCRIPTOR_TABLE_EXITING  (1u << 2)  // LGDT, LIDT, LLDT, LTR, SGDT, SIDT, SLDT and STR exit
@@ -50,12 +45,12 @@
 #define VMX_PROC2_VPID                      (1u << 5)  // TLB entries are tagged with the VMCS's VPID, so VM entries and exits keep them
 #define VMX_PROC2_WBINVD_EXITING            (1u << 6)
 #define VMX_PROC2_UNRESTRICTED_GUEST        (1u << 7)  // the guest may run in real mode or unpaged protected mode (needs EPT)
-#define VMX_PROC2_APIC_REGISTER_VIRT        (1u << 8)  // most APIC register reads and writes complete in the virtual APIC without exiting
+#define VMX_PROC2_APIC_REGISTER_VIRT        (1u << 8)  // most APIC register accesses complete in the virtual APIC without exiting
 #define VMX_PROC2_VIRTUAL_INTERRUPT_DELIVERY (1u << 9) // pending virtual interrupts are delivered, and EOIs completed, without exiting
 #define VMX_PROC2_PAUSE_LOOP_EXITING        (1u << 10) // a spin of PAUSEs exits
 #define VMX_PROC2_RDRAND_EXITING            (1u << 11)
 #define VMX_PROC2_INVPCID                   (1u << 12) // without it, INVPCID raises #UD in the guest
-#define VMX_PROC2_VMFUNC                    (1u << 13) // VMFUNC is usable in the guest
+#define VMX_PROC2_VMFUNC                    (1u << 13)
 #define VMX_PROC2_VMCS_SHADOWING            (1u << 14)
 #define VMX_PROC2_PML                       (1u << 17) // page-modification logging
 #define VMX_PROC2_EPT_VIOLATION_VE          (1u << 18) // EPT violations may become #VE in the guest
@@ -65,13 +60,11 @@
 #define VMX_PROC2_TSC_SCALING               (1u << 25)
 #define VMX_PROC2_USER_WAIT_PAUSE           (1u << 26) // without it, TPAUSE, UMONITOR and UMWAIT raise #UD in the guest
 
-// Tertiary processor-based VM-execution controls (64 bits). They apply only
-// while VMX_PROC_TERTIARY_CONTROLS is 1.
-// SDM Vol. 3C, "Processor-Based VM-Execution Controls".
+// 64 bits. Apply only while VMX_PROC_TERTIARY_CONTROLS is 1.
+// SDM Vol. 3C, "Processor-Based VM-Execution Controls"
 #define VMX_PROC3_IPI_VIRTUALIZATION (1ull << 4) // ICR writes that send a fixed IPI post it to the target vCPU without exiting
 
-// Primary VM-exit controls (32 bits).
-// SDM Vol. 3C, "VM-Exit Controls".
+// SDM Vol. 3C, "VM-Exit Controls"
 #define VMX_EXIT_SAVE_DEBUG_CONTROLS     (1u << 2)  // DR7 and IA32_DEBUGCTL are saved to the guest area
 #define VMX_EXIT_HOST_ADDRESS_SPACE_SIZE (1u << 9)  // the host runs in 64-bit mode after the exit
 #define VMX_EXIT_LOAD_PERF_GLOBAL_CTRL   (1u << 12)
@@ -83,8 +76,7 @@
 #define VMX_EXIT_SAVE_PREEMPTION_TIMER   (1u << 22) // the timer's remaining count is saved, so it resumes where it stopped
 #define VMX_EXIT_LOAD_CET_STATE          (1u << 28)
 
-// VM-entry controls (32 bits).
-// SDM Vol. 3C, "VM-Entry Controls".
+// SDM Vol. 3C, "VM-Entry Controls"
 #define VMX_ENTRY_LOAD_DEBUG_CONTROLS   (1u << 2)
 #define VMX_ENTRY_IA32E_MODE_GUEST      (1u << 9)  // the guest enters in IA-32e mode; mirrors guest IA32_EFER.LMA
 #define VMX_ENTRY_TO_SMM                (1u << 10)
@@ -94,13 +86,12 @@
 #define VMX_ENTRY_LOAD_EFER             (1u << 15)
 #define VMX_ENTRY_LOAD_CET_STATE        (1u << 20)
 
-// VMCS field encodings, the operand VMREAD and VMWRITE take. An encoding's
-// bits 14:13 give the field's width (16-bit, 64-bit, 32-bit, natural) and bits
-// 11:10 its type (control, read-only data, guest state, host state).
-// SDM Vol. 3D, "Field Encoding in VMCS".
+// Bits 14:13 of an encoding give the width, and bits 11:10 the type: control,
+// read-only data, guest state or host state.
+// SDM Vol. 3D, "Field Encoding in VMCS"
 
-// 16-bit fields. SDM Vol. 3D, "16-Bit Control Fields", "16-Bit Guest-State
-// Fields" and "16-Bit Host-State Fields".
+// SDM Vol. 3D, "16-Bit Control Fields", "16-Bit Guest-State Fields" and "16-Bit
+// Host-State Fields"
 #define VMCS_VPID             0x00000000u
 #define VMCS_GUEST_ES_SEL     0x00000800u
 #define VMCS_GUEST_CS_SEL     0x00000802u
@@ -118,8 +109,8 @@
 #define VMCS_HOST_GS_SEL      0x00000C0Au
 #define VMCS_HOST_TR_SEL      0x00000C0Cu
 
-// 64-bit fields. SDM Vol. 3D, "64-Bit Control Fields", "64-Bit Read-Only Data
-// Field", "64-Bit Guest-State Fields" and "64-Bit Host-State Fields".
+// SDM Vol. 3D, "64-Bit Control Fields", "64-Bit Read-Only Data Field", "64-Bit
+// Guest-State Fields" and "64-Bit Host-State Fields"
 #define VMCS_IO_BITMAP_A          0x00002000u
 #define VMCS_IO_BITMAP_B          0x00002002u
 #define VMCS_MSR_BITMAP           0x00002004u
@@ -131,8 +122,8 @@
 #define VMCS_APIC_ACCESS_ADDR     0x00002014u
 #define VMCS_EPT_POINTER          0x0000201Au
 #define VMCS_XSS_EXITING_BITMAP   0x0000202Cu
-#define VMCS_PROC_CONTROLS3       0x00002034u // tertiary processor-based controls
-#define VMCS_GUEST_PHYS_ADDR      0x00002400u // the guest-physical address of an EPT violation or misconfiguration
+#define VMCS_PROC_CONTROLS3       0x00002034u
+#define VMCS_GUEST_PHYS_ADDR      0x00002400u // of an EPT violation or misconfiguration
 #define VMCS_LINK_POINTER         0x00002800u
 #define VMCS_GUEST_DEBUGCTL       0x00002802u
 #define VMCS_GUEST_PAT            0x00002804u
@@ -146,10 +137,10 @@
 #define VMCS_HOST_EFER            0x00002C02u
 #define VMCS_HOST_PERF_GLOBAL_CTRL 0x00002C04u
 
-// 32-bit fields. SDM Vol. 3D, "32-Bit Control Fields", "32-Bit Read-Only Data
-// Fields", "32-Bit Guest-State Fields" and "32-Bit Host-State Field".
+// SDM Vol. 3D, "32-Bit Control Fields", "32-Bit Read-Only Data Fields", "32-Bit
+// Guest-State Fields" and "32-Bit Host-State Field"
 #define VMCS_PIN_CONTROLS          0x00004000u
-#define VMCS_PROC_CONTROLS         0x00004002u // primary processor-based controls
+#define VMCS_PROC_CONTROLS         0x00004002u
 #define VMCS_EXCEPTION_BITMAP      0x00004004u
 #define VMCS_PF_ERROR_MASK         0x00004006u
 #define VMCS_PF_ERROR_MATCH        0x00004008u
@@ -163,7 +154,7 @@
 #define VMCS_ENTRY_EXCEPTION_ERROR 0x00004018u
 #define VMCS_ENTRY_INSTR_LENGTH    0x0000401Au
 #define VMCS_TPR_THRESHOLD         0x0000401Cu
-#define VMCS_PROC_CONTROLS2        0x0000401Eu // secondary processor-based controls
+#define VMCS_PROC_CONTROLS2        0x0000401Eu
 #define VMCS_VM_INSTRUCTION_ERROR  0x00004400u // why the last VMfailValid failed, VMX_ERROR_*
 #define VMCS_EXIT_REASON           0x00004402u // bits 15:0 the basic reason, VMX_EXIT_*; bit 31 a failed VM entry
 #define VMCS_EXIT_INTR_INFO        0x00004404u
@@ -182,7 +173,7 @@
 #define VMCS_GUEST_TR_LIMIT        0x0000480Eu
 #define VMCS_GUEST_GDTR_LIMIT      0x00004810u
 #define VMCS_GUEST_IDTR_LIMIT      0x00004812u
-#define VMCS_GUEST_ES_AR           0x00004814u // access rights, VMX_AR_* format
+#define VMCS_GUEST_ES_AR           0x00004814u // VMX_AR_* format
 #define VMCS_GUEST_CS_AR           0x00004816u
 #define VMCS_GUEST_SS_AR           0x00004818u
 #define VMCS_GUEST_DS_AR           0x0000481Au
@@ -197,10 +188,10 @@
 #define VMCS_GUEST_PREEMPTION_TIMER 0x0000482Eu
 #define VMCS_HOST_SYSENTER_CS      0x00004C00u
 
-// Natural-width fields: 64 bits on a CPU with Intel 64. SDM Vol. 3D,
-// "Natural-Width Control Fields", "Natural-Width Read-Only Data Fields",
-// "Natural-Width Guest-State Fields" and "Natural-Width Host-State Fields".
-#define VMCS_CR0_GUEST_HOST_MASK  0x00006000u // a 1: the VMM owns the CR0 bit; guest reads see the shadow, and a write that changes it exits
+// 64 bits on Intel 64. SDM Vol. 3D, "Natural-Width Control Fields",
+// "Natural-Width Read-Only Data Fields", "Natural-Width Guest-State Fields" and
+// "Natural-Width Host-State Fields"
+#define VMCS_CR0_GUEST_HOST_MASK  0x00006000u // a 1: the VMM owns the bit, guest reads see the shadow, and changing it exits
 #define VMCS_CR4_GUEST_HOST_MASK  0x00006002u
 #define VMCS_CR0_READ_SHADOW      0x00006004u
 #define VMCS_CR4_READ_SHADOW      0x00006006u
@@ -240,14 +231,13 @@
 #define VMCS_HOST_RSP             0x00006C14u
 #define VMCS_HOST_RIP             0x00006C16u
 
-// The VMCS link pointer when VMCS shadowing is off: VM entry checks that it is
-// all ones. SDM Vol. 3C, "Checks on Guest Non-Register State".
+// VM entry requires all ones when VMCS shadowing is off.
+// SDM Vol. 3C, "Checks on Guest Non-Register State"
 #define VMCS_LINK_POINTER_NONE 0xFFFFFFFFFFFFFFFFull
 
-// Segment access rights, as the guest-state area holds them: the descriptor's
-// type, S, DPL and P in bits 7:0, then AVL, L, D/B and G in bits 15:12, plus an
-// "unusable" bit for a segment register that holds no usable segment, such as
-// one loaded with a null selector. SDM Vol. 3C, "Guest Register State".
+// Descriptor type, S, DPL and P in bits 7:0, then AVL, L, D/B and G in 15:12.
+// "Unusable" marks a register with no segment, such as one with a null selector.
+// SDM Vol. 3C, "Guest Register State"
 #define VMX_AR_TYPE_MASK      0x0000000Fu
 #define VMX_AR_TYPE_ACCESSED  0x00000001u // in a code or data segment's type
 #define VMX_AR_TYPE_WRITABLE  0x00000002u // data: writable; code: readable
@@ -263,23 +253,20 @@
 #define VMX_AR_G              0x00008000u // limit counts 4 KiB units
 #define VMX_AR_UNUSABLE       0x00010000u
 #define VMX_AR_RESERVED_MASK  0xFFFE0F00u // bits 11:8 and 31:17 must be 0
-#define VMX_AR_DESC_FLAGS_SHIFT 8         // a descriptor's flags nibble, bits 7:4 of its byte 6, lands in bits 15:12
+#define VMX_AR_DESC_FLAGS_SHIFT 8         // a descriptor's flags nibble (byte 6, bits 7:4) lands in bits 15:12
 
-// System-descriptor types in the access rights of LDTR and TR.
-// SDM Vol. 3A, "System Descriptor Types".
+// SDM Vol. 3A, "System Descriptor Types"
 #define VMX_AR_TYPE_LDT          0x2u
 #define VMX_AR_TYPE_TSS16_BUSY   0x3u
 #define VMX_AR_TYPE_TSS_BUSY     0xBu // a busy 32-bit TSS, or a busy 64-bit TSS in IA-32e mode
 
-// The access rights every segment register holds in virtual-8086 mode: a
-// present, DPL 3, read/write accessed data segment, 000000F3H, with a 64 KiB
-// limit and a base of the selector times 16. SDM Vol. 3C, "Checks on Guest
-// Segment Registers".
+// What every segment register must hold in virtual-8086 mode, with a base of the
+// selector times 16. SDM Vol. 3C, "Checks on Guest Segment Registers"
 #define VMX_AR_V8086 (VMX_AR_TYPE_WRITABLE | VMX_AR_TYPE_ACCESSED | VMX_AR_S | VMX_AR_DPL_MASK | VMX_AR_P)
 #define V8086_SEGMENT_LIMIT 0xFFFFu
 #define REAL_MODE_BASE_SHIFT 4
 
-// Guest interruptibility state. SDM Vol. 3C, "Guest Non-Register State".
+// SDM Vol. 3C, "Guest Non-Register State"
 #define VMX_INTERRUPTIBILITY_STI     (1u << 0) // the instruction before was STI: interrupts wait one instruction
 #define VMX_INTERRUPTIBILITY_MOV_SS  (1u << 1) // the instruction before was MOV SS or POP SS
 #define VMX_INTERRUPTIBILITY_SMI     (1u << 2)
@@ -287,23 +274,21 @@
 #define VMX_INTERRUPTIBILITY_ENCLAVE (1u << 4)
 #define VMX_INTERRUPTIBILITY_RESERVED_MASK 0xFFFFFFE0u
 
-// Guest pending debug exceptions. SDM Vol. 3C, "Checks on Guest Non-Register
-// State".
+// SDM Vol. 3C, "Checks on Guest Non-Register State"
 #define VMX_PENDING_DBG_ENABLED_BP    (1ull << 12) // an enabled breakpoint matched (with B3:B0)
 #define VMX_PENDING_DBG_BS            (1ull << 14) // a single-step trap is pending
 #define VMX_PENDING_DBG_RTM           (1ull << 16) // a debug exception hit inside an RTM region
 #define VMX_PENDING_DBG_RESERVED_MASK 0xFFFFFFFFFFFEAFF0ull // bits 11:4, 13, 15, 63:17
 
-// Guest activity states. SDM Vol. 3C, "Guest Non-Register State".
+// SDM Vol. 3C, "Guest Non-Register State"
 #define VMX_ACTIVITY_ACTIVE        0u
 #define VMX_ACTIVITY_HLT           1u
 #define VMX_ACTIVITY_SHUTDOWN      2u
 #define VMX_ACTIVITY_WAIT_FOR_SIPI 3u // the vCPU sits after an INIT until a SIPI exits
 
-// Interruption information: the format of the VM-entry interruption field (the
-// event VM entry injects), the VM-exit interruption field and the IDT-vectoring
+// Format of the VM-entry and VM-exit interruption fields and the IDT-vectoring
 // field. SDM Vol. 3C, "VM-Entry Controls for Event Injection" and "Information
-// for VM Exits Due to Vectored Events".
+// for VM Exits Due to Vectored Events"
 #define VMX_INTR_INFO_VECTOR_MASK  0x000000FFu
 #define VMX_INTR_INFO_TYPE_SHIFT   8
 #define VMX_INTR_INFO_TYPE_MASK    0x00000700u
@@ -322,12 +307,11 @@
 #define X86_MAX_INSTRUCTION_LENGTH 15u
 #define VMX_INTR_TYPE_OTHER        7u
 
-// The exit-reason field: bits 15:0 the basic exit reason, then flags.
-// SDM Vol. 3C, "Basic VM-Exit Information".
+// SDM Vol. 3C, "Basic VM-Exit Information"
 #define VMX_EXIT_REASON_BASIC_MASK  0x0000FFFFu
 #define VMX_EXIT_REASON_ENTRY_FAIL  (1u << 31) // VM entry failed after loading part of the guest state
 
-// Basic exit reasons. SDM Vol. 3D, "VMX Basic Exit Reasons".
+// SDM Vol. 3D, "VMX Basic Exit Reasons"
 #define VMX_EXIT_EXCEPTION_NMI       0u
 #define VMX_EXIT_EXTERNAL_INTERRUPT  1u
 #define VMX_EXIT_TRIPLE_FAULT        2u
@@ -399,8 +383,7 @@
 #define VMX_EXIT_INSTRUCTION_TIMEOUT 75u
 #define VMX_EXIT_REASON_COUNT        76u // one past the highest reason named here
 
-// Exit qualification of a control-register access.
-// SDM Vol. 3C, "Exit Qualification for Control-Register Accesses" (Table 28-3).
+// SDM Vol. 3C, "Exit Qualification for Control-Register Accesses" (Table 28-3)
 #define VMX_CR_QUAL_CR_MASK       0x0000000Fu // which CR
 #define VMX_CR_QUAL_TYPE_SHIFT    4
 #define VMX_CR_QUAL_TYPE_MASK     0x00000030u
@@ -411,9 +394,8 @@
 #define VMX_CR_ACCESS_CLTS        2u
 #define VMX_CR_ACCESS_LMSW        3u
 
-// Exit qualification of an EPT violation: what the access was, and what the
-// EPT entries allowed. SDM Vol. 3C, "Exit Qualification for EPT Violations"
-// (Table 28-7).
+// What the access was, and what the EPT entries allowed.
+// SDM Vol. 3C, "Exit Qualification for EPT Violations" (Table 28-7)
 #define VMX_EPT_QUAL_READ           (1ull << 0)
 #define VMX_EPT_QUAL_WRITE          (1ull << 1)
 #define VMX_EPT_QUAL_FETCH          (1ull << 2)
@@ -422,7 +404,7 @@
 #define VMX_EPT_QUAL_EXECUTABLE     (1ull << 5)
 #define VMX_EPT_QUAL_LINEAR_VALID   (1ull << 7) // the guest-linear address field is valid
 
-// VM-instruction error numbers. SDM Vol. 3C, "VM-Instruction Error Numbers".
+// SDM Vol. 3C, "VM-Instruction Error Numbers"
 #define VMX_ERROR_VMCALL_IN_ROOT              1u
 #define VMX_ERROR_VMCLEAR_INVALID_ADDRESS     2u
 #define VMX_ERROR_VMCLEAR_VMXON_POINTER       3u
@@ -440,45 +422,41 @@
 #define VMX_ERROR_ENTRY_EVENTS_BLOCKED_MOV_SS 26u
 #define VMX_ERROR_INVALID_INVEPT_INVVPID      28u
 
-// The extended-page-table pointer, VMCS_EPT_POINTER.
-// SDM Vol. 3C, "Extended-Page-Table Pointer (EPTP)".
+// SDM Vol. 3C, "Extended-Page-Table Pointer (EPTP)"
 #define VMX_EPTP_MEM_TYPE_UC        0ull
 #define VMX_EPTP_MEM_TYPE_WB        6ull
 #define VMX_EPTP_MEM_TYPE_MASK      0x7ull
 #define VMX_EPTP_WALK_LENGTH_SHIFT  3      // bits 5:3: levels minus 1
 #define VMX_EPTP_WALK_LENGTH_MASK   0x38ull
 #define VMX_EPTP_ACCESSED_DIRTY     (1ull << 6)
-#define VMX_EPTP_RESERVED_LOW_MASK  0xF80ull // bits 11:7 must be 0 (bit 7 is supervisor shadow-stack control, unused)
+#define VMX_EPTP_RESERVED_LOW_MASK  0xF80ull // bits 11:7 must be 0 (bit 7, supervisor shadow stacks, is unused)
 
-// INVEPT and INVVPID types. SDM Vol. 3C, "INVEPT— Invalidate Translations
-// Derived from EPT" and "INVVPID— Invalidate Translations Based on VPID".
+// SDM Vol. 3C, "INVEPT— Invalidate Translations Derived from EPT" and "INVVPID—
+// Invalidate Translations Based on VPID"
 #define VMX_INVEPT_SINGLE_CONTEXT  1ull
 #define VMX_INVEPT_ALL_CONTEXT     2ull
 #define VMX_INVVPID_ADDRESS        0ull
 #define VMX_INVVPID_SINGLE_CONTEXT 1ull
 #define VMX_INVVPID_ALL_CONTEXT    2ull
 
-// The MSR bitmap: one 4 KiB page, four 1 KiB quarters. A 1 bit makes RDMSR or
-// WRMSR of that MSR exit. MSRs outside both ranges always exit.
-// SDM Vol. 3C, "MSR-Bitmap Address".
+// One 4 KiB page in four quarters. A 1 bit makes RDMSR or WRMSR of that MSR
+// exit, and MSRs outside both ranges always exit.
+// SDM Vol. 3C, "MSR-Bitmap Address"
 #define VMX_MSR_BITMAP_READ_LOW    0x000u // MSRs 0x00000000-0x00001FFF
 #define VMX_MSR_BITMAP_READ_HIGH   0x400u // MSRs 0xC0000000-0xC0001FFF
 #define VMX_MSR_BITMAP_WRITE_LOW   0x800u
 #define VMX_MSR_BITMAP_WRITE_HIGH  0xC00u
 
-// Each entry of an MSR-load or MSR-store area: 16 bytes, and the area is
-// 16-byte aligned. SDM Vol. 3C, "VM-Exit Control Fields".
+// MSR-load and MSR-store areas. SDM Vol. 3C, "VM-Exit Control Fields"
 #define VMX_MSR_ENTRY_SIZE       16ull
 #define VMX_MSR_AREA_ALIGN_MASK  0xFull
 #define VMX_MSR_LOW_LAST           0x00001FFFu
 #define VMX_MSR_HIGH_FIRST         0xC0000000u
 #define VMX_MSR_HIGH_LAST          0xC0001FFFu
 
-// The default1 class of each control word: controls the first VMX CPUs fixed to
-// 1. On a CPU whose IA32_VMX_BASIC reports the TRUE capability MSRs, some of
-// them may be 0, and software that doesn't know a control should leave it at 1.
-// SDM Vol. 3D, "Reserved Controls and Default Settings", and the sections on
-// each capability MSR that follow it.
+// Controls the first VMX CPUs fixed to 1. The TRUE MSRs may let some be 0, but
+// software should leave a control it doesn't know at 1.
+// SDM Vol. 3D, "Reserved Controls and Default Settings"
 #define VMX_PIN_DEFAULT1   0x00000016u // bits 1, 2, 4
 #define VMX_PROC_DEFAULT1  0x0401E172u // bits 1, 4-6, 8, 13-16, 26
 #define VMX_EXIT_DEFAULT1  0x00036DFFu // bits 0-8, 10, 11, 13, 14, 16, 17

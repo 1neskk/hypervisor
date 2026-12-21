@@ -1,7 +1,4 @@
-/** @file
-  Minimal ELF64 definitions needed to load an x86_64 executable.
-
-**/
+/** @file Minimal ELF64 definitions needed to load an x86_64 executable. **/
 
 #ifndef HVBOOT_ELF64_H_
 #define HVBOOT_ELF64_H_

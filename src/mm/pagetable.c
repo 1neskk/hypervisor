@@ -15,13 +15,12 @@ const pt_format_t pt_format_ept = {
     .map_flags = EPTE_RWX | EPTE_MEM_TYPE_MASK | EPTE_IGNORE_PAT,
 };
 
-// Bits 63:47 all equal: all zeros in the low half, all ones in the high half.
+// Bits 63:47 must be all zeros (low half) or all ones (high half).
 static bool canonical(uint64_t addr) {
     uint64_t high = addr >> (PT_LINEAR_BITS - 1);
     return high == 0 || high == UINT64_MAX >> (PT_LINEAR_BITS - 1);
 }
 
-// Whole pages that do not wrap around and stay inside one canonical half.
 static bool valid_virt_range(uint64_t virt, uint64_t size) {
     if (size == 0 || ((virt | size) & PAGE_MASK)) {
         return false;
@@ -36,10 +35,8 @@ static bool valid_phys_range(uint64_t phys, uint64_t size) {
     return !(phys & PAGE_MASK) && last >= phys && (last >> PT_MAX_PHYS_BITS) == 0;
 }
 
-// An entry that maps a page rather than pointing at a table: every PTE, and a
-// PDPTE or PDE with PS set. PS is reserved in a PML4E, and bit 7 of a PTE is
-// its PAT bit (ignored in EPT), so neither of those reads as PS. This holds for
-// both formats.
+// True for an entry that maps a page: every PTE, and a PDPTE or PDE with PS set.
+// PS is reserved in a PML4E, and bit 7 of a PTE is PAT, so those don't count.
 static bool is_leaf(uint64_t entry, int level) {
     return level == PT_LEVEL_PT || (level != PT_LEVEL_PML4 && (entry & PTE_HUGE));
 }
@@ -117,9 +114,8 @@ static kstatus_t descend(pagetable_t *pt, uint64_t virt, int level, uint64_t **e
             if (kstatus_failed(status)) {
                 return status;
             }
-            // Access rights combine along the walk, in paging and in EPT alike:
-            // an access needs its right in every entry on the way. The format's
-            // table bits allow everything and leave the decision to the leaf.
+            // An access needs its right in every entry on the walk, so tables
+            // allow everything and the leaf decides.
             *entry = table_phys | pt->format->table;
         } else if (is_leaf(*entry, current)) {
             return KSTATUS_ALREADY_EXISTS; // the caller checked the range first
@@ -215,8 +211,7 @@ kstatus_t pagetable_map(pagetable_t *pt, uint64_t virt, uint64_t base_phys, uint
         return KSTATUS_INVALID_ARGUMENT;
     }
 
-    // Look before writing anything, so that a conflict halfway through the
-    // range leaves no half-made mapping behind.
+    // Check first, so a conflict halfway through leaves no half-made mapping.
     kstatus_t status = check_unmapped(pt, virt, size);
     if (kstatus_failed(status)) {
         return status;
@@ -228,9 +223,7 @@ kstatus_t pagetable_map(pagetable_t *pt, uint64_t virt, uint64_t base_phys, uint
         uint64_t *entry;
         status = descend(pt, virt + offset, level, &entry, &level);
         if (kstatus_failed(status)) {
-            // A table could not be allocated. Everything before `offset` was
-            // mapped by this call, so taking it back leaves the tree as the
-            // caller had it.
+            // Out of memory for a table: undo what this call mapped before offset.
             clear_range(pt, virt, offset);
             return status;
         }
@@ -271,10 +264,8 @@ kstatus_t pagetable_translate(const pagetable_t *pt, uint64_t virt, uint64_t *ph
         return KSTATUS_NOT_FOUND;
     }
 
-    // The entry holds the start of the page, and the caller asked for a byte
-    // inside it. A large page's address starts above its PAT bit (bit 12, a
-    // reserved bit in EPT), so the low bits of the field are masked off, not
-    // read as address.
+    // A large page's address starts above its PAT bit (bit 12), so mask the low
+    // bits off instead of reading them as address.
     uint64_t page_size = pt_page_size(level);
     *phys_out = (*entry & PTE_ADDR_MASK & ~(page_size - 1)) | (virt & (page_size - 1));
     *size_out = page_size;

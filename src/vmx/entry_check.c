@@ -7,8 +7,7 @@
 #include "mm/pagetable.h"
 #include "vmx/vmcs.h"
 
-// The SDM Vol. 3C sections the checks come from, in the order VM entry makes
-// them. Each group of checks below cites one.
+// SDM Vol. 3C section titles, in the order VM entry makes the checks.
 static const char SEC_EXEC[]         = "VM-Execution Control Fields";
 static const char SEC_EXIT[]         = "VM-Exit Control Fields";
 static const char SEC_ENTRY[]        = "VM-Entry Control Fields";
@@ -22,10 +21,8 @@ static const char SEC_GUEST_RIP[]    = "Checks on Guest RIP, RFLAGS, and SSP";
 static const char SEC_GUEST_NONREG[] = "Checks on Guest Non-Register State";
 static const char SEC_GUEST_PDPTE[]  = "Checks on Guest Page-Directory-Pointer-Table Entries";
 
-// The controls whose VM-entry rules this file checks, plus those VM entry has
-// no rules for. A control outside these is reported rather than passed, since
-// its rules (APIC virtualization, posted interrupts, PML, VM functions, VMCS
-// shadowing, CET, PKRS, Intel PT and the like) go unchecked here.
+// Controls this file has rules for, plus those that need none. Any other set
+// control is reported, because its rules go unchecked here.
 #define PIN_COVERED (VMX_PIN_DEFAULT1 | VMX_PIN_EXTERNAL_INTERRUPT_EXITING | VMX_PIN_NMI_EXITING \
                      | VMX_PIN_VIRTUAL_NMIS | VMX_PIN_PREEMPTION_TIMER)
 #define PROC_COVERED (VMX_PROC_DEFAULT1 | VMX_PROC_INTERRUPT_WINDOW_EXITING | VMX_PROC_TSC_OFFSETTING     \
@@ -48,14 +45,13 @@ static const char SEC_GUEST_PDPTE[]  = "Checks on Guest Page-Directory-Pointer-T
                        | VMX_ENTRY_TO_SMM | VMX_ENTRY_DEACTIVATE_DUAL_MONITOR | VMX_ENTRY_LOAD_PAT         \
                        | VMX_ENTRY_LOAD_EFER)
 
-// The hardware exceptions that push an error code: #DF, #TS, #NP, #SS, #GP,
-// #PF and #AC. SDM Vol. 3C, "VM-Entry Control Fields".
+// The hardware exceptions that push an error code.
+// SDM Vol. 3C, "VM-Entry Control Fields"
 #define ERROR_CODE_VECTORS (1u << VECTOR_DF | 1u << VECTOR_TS | 1u << VECTOR_NP | 1u << VECTOR_SS \
                             | 1u << VECTOR_GP | 1u << VECTOR_PF | 1u << VECTOR_AC)
 
-// What one walk carries from a group of checks to the next. The control words
-// are checked against the capability MSRs as they are read, so later groups
-// can trust them, and so can the decision of which fields exist.
+// What one walk carries between groups of checks. The control words are checked
+// first, so later groups can trust them to say which fields exist.
 typedef struct {
     const vmx_caps_t    *caps;
     uint32_t             phys_bits;
@@ -78,7 +74,6 @@ static uint32_t read32(const walk_t *w, uint32_t field) {
     return (uint32_t)w->read(field);
 }
 
-// No bit set at or above the physical-address width.
 static bool fits_phys(const walk_t *w, uint64_t addr) {
     return w->phys_bits >= 64 || (addr >> w->phys_bits) == 0;
 }
@@ -87,23 +82,21 @@ static bool page_aligned_phys(const walk_t *w, uint64_t addr) {
     return (addr & PAGE_MASK) == 0 && fits_phys(w, addr);
 }
 
-// Bits 63:47 all equal. VM entry checks canonicality against the CPU's
-// linear-address width; on a CPU with 57-bit addresses this is stricter than
+// Bits 63:47 must be equal. On a CPU with 57-bit addresses this is stricter than
 // the hardware, never laxer.
 static bool canonical(uint64_t addr) {
     uint64_t high = addr >> (PT_LINEAR_BITS - 1);
     return high == 0 || high == (UINT64_MAX >> (PT_LINEAR_BITS - 1));
 }
 
-// Bits 63:48 all equal: what VM entry asks of a 64-bit guest RIP, which bit 47
-// may leave non-canonical.
+// Bits 63:48 must be equal. VM entry asks only this of a 64-bit guest RIP, which
+// bit 47 may leave non-canonical.
 static bool high_bits_identical(uint64_t addr) {
     uint64_t high = addr >> PT_LINEAR_BITS;
     return high == 0 || high == (UINT64_MAX >> PT_LINEAR_BITS);
 }
 
-// A CR0 or CR4 value against IA32_VMX_CRn_FIXED0 and FIXED1, ignoring the
-// bits in `exempt`.
+// Checks against IA32_VMX_CRn_FIXED0 and FIXED1, ignoring the bits in exempt.
 static bool cr_fixed_ok(uint64_t cr, uint64_t fixed0, uint64_t fixed1, uint64_t exempt) {
     return (((~cr & fixed0) | (cr & ~fixed1)) & ~exempt) == 0;
 }
@@ -126,9 +119,8 @@ static uint32_t event_type(uint32_t intr_info) {
     return (intr_info & VMX_INTR_INFO_TYPE_MASK) >> VMX_INTR_INFO_TYPE_SHIFT;
 }
 
-// One control word against its capability: every bit the capability requires
-// at 1 set, nothing set it allows only at 0, and nothing set this checker has
-// no rules for.
+// Every required bit must be set, and no bit that the capability doesn't allow
+// or this checker has no rules for.
 static bool check_control_word(walk_t *w, const char *section, uint32_t field, uint64_t value,
                                uint64_t must_be_1, uint64_t may_be_1, uint64_t covered) {
     if (~value & must_be_1) {
@@ -146,7 +138,7 @@ static bool check_control_word(walk_t *w, const char *section, uint32_t field, u
     return false;
 }
 
-// SDM Vol. 3C, "VM-Execution Control Fields".
+// SDM Vol. 3C, "VM-Execution Control Fields"
 static bool check_eptp(walk_t *w) {
     uint64_t eptp = w->read(VMCS_EPT_POINTER);
     uint64_t cap = w->caps->ept_vpid_cap;
@@ -178,7 +170,7 @@ static bool check_eptp(walk_t *w) {
     return false;
 }
 
-// SDM Vol. 3C, "VM-Execution Control Fields".
+// SDM Vol. 3C, "VM-Execution Control Fields"
 static bool check_execution_controls(walk_t *w) {
     const vmx_caps_t *caps = w->caps;
 
@@ -192,8 +184,8 @@ static bool check_execution_controls(walk_t *w) {
                            caps->procbased.must_be_1, caps->procbased.may_be_1, PROC_COVERED)) {
         return true;
     }
-    // Without its activating control, a later word is never checked and acts
-    // as all zeros, and its field may not exist.
+    // Without its activating control, a later word acts as all zeros, and its
+    // field may not exist.
     if (w->proc & VMX_PROC_SECONDARY_CONTROLS) {
         w->proc2 = read32(w, VMCS_PROC_CONTROLS2);
         if (check_control_word(w, SEC_EXEC, VMCS_PROC_CONTROLS2, w->proc2,
@@ -253,9 +245,8 @@ static bool check_execution_controls(walk_t *w) {
     return false;
 }
 
-// An MSR-load or MSR-store area: 16-byte aligned, and its first and last byte
-// within the physical-address width. SDM Vol. 3C, "VM-Exit Control Fields" and
-// "VM-Entry Control Fields".
+// 16-byte aligned, with the first and last byte within the physical-address
+// width. SDM Vol. 3C, "VM-Exit Control Fields" and "VM-Entry Control Fields"
 static bool check_msr_area(walk_t *w, const char *section, uint32_t count_field, uint32_t addr_field) {
     uint32_t count = read32(w, count_field);
     if (count == 0) {
@@ -273,7 +264,7 @@ static bool check_msr_area(walk_t *w, const char *section, uint32_t count_field,
     return false;
 }
 
-// SDM Vol. 3C, "VM-Exit Control Fields".
+// SDM Vol. 3C, "VM-Exit Control Fields"
 static bool check_exit_controls(walk_t *w) {
     w->exit = read32(w, VMCS_EXIT_CONTROLS);
     if (check_control_word(w, SEC_EXIT, VMCS_EXIT_CONTROLS, w->exit,
@@ -288,7 +279,7 @@ static bool check_exit_controls(walk_t *w) {
            || check_msr_area(w, SEC_EXIT, VMCS_EXIT_MSR_LOAD_COUNT, VMCS_EXIT_MSR_LOAD_ADDR);
 }
 
-// The event VM entry injects, if any. SDM Vol. 3C, "VM-Entry Control Fields".
+// SDM Vol. 3C, "VM-Entry Control Fields"
 static bool check_event_injection(walk_t *w) {
     uint32_t info = read32(w, VMCS_ENTRY_INTR_INFO);
     if (!event_valid(info)) {
@@ -352,7 +343,7 @@ static bool check_event_injection(walk_t *w) {
     return false;
 }
 
-// SDM Vol. 3C, "VM-Entry Control Fields".
+// SDM Vol. 3C, "VM-Entry Control Fields"
 static bool check_entry_controls(walk_t *w) {
     w->entry = read32(w, VMCS_ENTRY_CONTROLS);
     if (check_control_word(w, SEC_ENTRY, VMCS_ENTRY_CONTROLS, w->entry,
@@ -369,7 +360,7 @@ static bool check_entry_controls(walk_t *w) {
     return false;
 }
 
-// SDM Vol. 3C, "Checks on Host Control Registers, MSRs, and SSP".
+// SDM Vol. 3C, "Checks on Host Control Registers, MSRs, and SSP"
 static bool check_host_registers(walk_t *w) {
     const vmx_caps_t *caps = w->caps;
 
@@ -418,7 +409,7 @@ static bool check_host_registers(walk_t *w) {
     return false;
 }
 
-// SDM Vol. 3C, "Checks on Host Segment and Descriptor-Table Registers".
+// SDM Vol. 3C, "Checks on Host Segment and Descriptor-Table Registers"
 static bool check_host_segments(walk_t *w) {
     static const uint32_t selectors[] = {
         VMCS_HOST_ES_SEL, VMCS_HOST_CS_SEL, VMCS_HOST_SS_SEL, VMCS_HOST_DS_SEL,
@@ -451,8 +442,8 @@ static bool check_host_segments(walk_t *w) {
     return false;
 }
 
-// The VMM runs in IA-32e mode, so the host is 64-bit, and the rules for a
-// 32-bit host never apply. SDM Vol. 3C, "Checks Related to Address-Space Size".
+// The VMM runs in IA-32e mode, so the rules for a 32-bit host never apply.
+// SDM Vol. 3C, "Checks Related to Address-Space Size"
 static bool check_address_space_size(walk_t *w) {
     if (!(w->exit & VMX_EXIT_HOST_ADDRESS_SPACE_SIZE)) {
         return fail(w, SEC_HOST_SIZE, "\"host address-space size\" must be 1, since the VMM runs in IA-32e mode",
@@ -469,12 +460,12 @@ static bool check_address_space_size(walk_t *w) {
     return false;
 }
 
-// SDM Vol. 3C, "Checks on Guest Control Registers, Debug Registers, and MSRs".
+// SDM Vol. 3C, "Checks on Guest Control Registers, Debug Registers, and MSRs"
 static bool check_guest_registers(walk_t *w) {
     const vmx_caps_t *caps = w->caps;
     bool ia32e = (w->entry & VMX_ENTRY_IA32E_MODE_GUEST) != 0;
 
-    // Unrestricted guest lets PE and PG be 0; VM entry leaves NW and CD alone.
+    // Unrestricted guest lets PE and PG be 0. VM entry leaves NW and CD alone.
     uint64_t cr0_exempt = CR0_NW | CR0_CD;
     if (w->proc2 & VMX_PROC2_UNRESTRICTED_GUEST) {
         cr0_exempt |= CR0_PE | CR0_PG;
@@ -553,7 +544,7 @@ static bool check_guest_registers(walk_t *w) {
     return false;
 }
 
-// A guest segment register as the VMCS holds it, and the fields that hold it.
+// A guest segment register, and the fields that hold it.
 typedef struct {
     uint32_t sel_field;
     uint32_t base_field;
@@ -602,17 +593,17 @@ static bool type_is(const seg_t *s, uint32_t bits) {
     return (seg_type(s) & bits) == bits;
 }
 
-// Type 9, 11, 13 or 15: an accessed code segment.
+// Type 9, 11, 13 or 15.
 static bool type_accessed_code(const seg_t *s) {
     return type_is(s, VMX_AR_TYPE_CODE | VMX_AR_TYPE_ACCESSED);
 }
 
-// Type 3: a read/write accessed expand-up data segment.
+// Type 3, expand-up.
 static bool type_rw_accessed_data(const seg_t *s) {
     return seg_type(s) == (VMX_AR_TYPE_WRITABLE | VMX_AR_TYPE_ACCESSED);
 }
 
-// Bits 11:0 of the limit all 1 unless G is 0; bits 31:20 all 0 unless G is 1.
+// Bits 11:0 all 1 unless G is 0, and bits 31:20 all 0 unless G is 1.
 static bool limit_matches_g(const seg_t *s) {
     bool g = (s->ar & VMX_AR_G) != 0;
     if ((s->limit & SEGMENT_LIMIT_PAGE_BITS) != SEGMENT_LIMIT_PAGE_BITS && g) {
@@ -621,8 +612,7 @@ static bool limit_matches_g(const seg_t *s) {
     return (s->limit & SEGMENT_LIMIT_HIGH_BITS) == 0 || g;
 }
 
-// The access-rights rules every usable segment register shares, CS always
-// included: S as `system` asks, P, the reserved bits and G.
+// The rules every usable segment register shares, and CS always.
 static bool check_common_ar(walk_t *w, const seg_t *s, bool system, const char *s_check) {
     if (((s->ar & VMX_AR_S) == 0) != system) {
         return fail(w, SEC_GUEST_SEG, s_check, s->f->ar_field, s->ar);
@@ -656,7 +646,7 @@ static bool check_v8086_segment(walk_t *w, const seg_t *s) {
     return false;
 }
 
-// CS, SS, DS, ES, FS and GS outside virtual-8086 mode.
+// Outside virtual-8086 mode.
 static bool check_code_data_segments(walk_t *w, const seg_t segs[SEG_COUNT], uint64_t cr0) {
     bool ug = (w->proc2 & VMX_PROC2_UNRESTRICTED_GUEST) != 0;
     bool ia32e = (w->entry & VMX_ENTRY_IA32E_MODE_GUEST) != 0;
@@ -726,7 +716,7 @@ static bool check_code_data_segments(walk_t *w, const seg_t segs[SEG_COUNT], uin
     return false;
 }
 
-// SDM Vol. 3C, "Checks on Guest Segment Registers".
+// SDM Vol. 3C, "Checks on Guest Segment Registers"
 static bool check_guest_segments(walk_t *w) {
     bool ug = (w->proc2 & VMX_PROC2_UNRESTRICTED_GUEST) != 0;
     bool ia32e = (w->entry & VMX_ENTRY_IA32E_MODE_GUEST) != 0;
@@ -749,7 +739,6 @@ static bool check_guest_segments(walk_t *w) {
     const seg_t *tr = &segs[SEG_TR];
     const seg_t *ldtr = &segs[SEG_LDTR];
 
-    // Selectors.
     if (tr->sel & SELECTOR_TI) {
         return fail(w, SEC_GUEST_SEG, "the guest TR selector must have TI (bit 2) at 0", tr->f->sel_field, tr->sel);
     }
@@ -760,7 +749,6 @@ static bool check_guest_segments(walk_t *w) {
         return fail(w, SEC_GUEST_SEG, "guest SS RPL must equal CS RPL (unrestricted guest off)", ss->f->sel_field, ss->sel);
     }
 
-    // Bases.
     static const unsigned canonical_bases[] = {SEG_TR, SEG_FS, SEG_GS};
     for (unsigned i = 0; i < sizeof canonical_bases / sizeof canonical_bases[0]; i++) {
         const seg_t *s = &segs[canonical_bases[i]];
@@ -780,7 +768,6 @@ static bool check_guest_segments(walk_t *w) {
         }
     }
 
-    // Limits and access rights of CS, SS, DS, ES, FS and GS.
     if (v8086) {
         static const unsigned v8086_segs[] = {SEG_CS, SEG_SS, SEG_DS, SEG_ES, SEG_FS, SEG_GS};
         for (unsigned i = 0; i < sizeof v8086_segs / sizeof v8086_segs[0]; i++) {
@@ -792,8 +779,8 @@ static bool check_guest_segments(walk_t *w) {
         return true;
     }
 
-    // TR: a busy TSS, 64-bit in IA-32e mode. Unusable is checked first, since
-    // it is the root cause of the type and P failures that would follow.
+    // Unusable comes first, as the root cause of the type and P failures that
+    // would follow.
     if (!seg_usable(tr)) {
         return fail(w, SEC_GUEST_SEG, "guest TR must be usable (access rights bit 16 at 0)", tr->f->ar_field, tr->ar);
     }
@@ -806,7 +793,6 @@ static bool check_guest_segments(walk_t *w) {
         return true;
     }
 
-    // LDTR, when usable: an LDT.
     if (seg_usable(ldtr)) {
         if (seg_type(ldtr) != VMX_AR_TYPE_LDT) {
             return fail(w, SEC_GUEST_SEG, "a usable guest LDTR must have type 2 (LDT)", ldtr->f->ar_field, ldtr->ar);
@@ -818,7 +804,7 @@ static bool check_guest_segments(walk_t *w) {
     return false;
 }
 
-// SDM Vol. 3C, "Checks on Guest Descriptor-Table Registers".
+// SDM Vol. 3C, "Checks on Guest Descriptor-Table Registers"
 static bool check_guest_descriptor_tables(walk_t *w) {
     static const uint32_t bases[] = {VMCS_GUEST_GDTR_BASE, VMCS_GUEST_IDTR_BASE};
     static const uint32_t limits[] = {VMCS_GUEST_GDTR_LIMIT, VMCS_GUEST_IDTR_LIMIT};
@@ -837,7 +823,7 @@ static bool check_guest_descriptor_tables(walk_t *w) {
     return false;
 }
 
-// SDM Vol. 3C, "Checks on Guest RIP, RFLAGS, and SSP".
+// SDM Vol. 3C, "Checks on Guest RIP, RFLAGS, and SSP"
 static bool check_guest_rip_rflags(walk_t *w) {
     bool ia32e = (w->entry & VMX_ENTRY_IA32E_MODE_GUEST) != 0;
     bool code_64 = ia32e && (read32(w, VMCS_GUEST_CS_AR) & VMX_AR_L);
@@ -868,8 +854,8 @@ static bool check_guest_rip_rflags(walk_t *w) {
     return false;
 }
 
-// Whether VM entry may inject this event into this activity state: only what
-// the state wouldn't block. SDM Vol. 3C, "Checks on Guest Non-Register State".
+// VM entry may inject only events that the activity state wouldn't block.
+// SDM Vol. 3C, "Checks on Guest Non-Register State"
 static bool event_allowed_in(uint32_t activity, uint32_t type, uint32_t vector) {
     switch (activity) {
     case VMX_ACTIVITY_ACTIVE:
@@ -885,7 +871,7 @@ static bool event_allowed_in(uint32_t activity, uint32_t type, uint32_t vector) 
     }
 }
 
-// SDM Vol. 3C, "Checks on Guest Non-Register State".
+// SDM Vol. 3C, "Checks on Guest Non-Register State"
 static bool check_guest_non_register(walk_t *w) {
     static const uint64_t activity_cap[] = {
         [VMX_ACTIVITY_HLT]           = VMX_MISC_ACTIVITY_HLT,
@@ -899,7 +885,6 @@ static bool check_guest_non_register(walk_t *w) {
     uint64_t rflags = w->read(VMCS_GUEST_RFLAGS);
     uint32_t sti_or_mov_ss = VMX_INTERRUPTIBILITY_STI | VMX_INTERRUPTIBILITY_MOV_SS;
 
-    // Activity state.
     if (activity > VMX_ACTIVITY_WAIT_FOR_SIPI
         || (activity != VMX_ACTIVITY_ACTIVE && !(w->caps->misc & activity_cap[activity]))) {
         return fail(w, SEC_GUEST_NONREG, "the guest activity state must be 0 to 3 and one IA32_VMX_MISC bits 8:6 report as supported",
@@ -919,7 +904,6 @@ static bool check_guest_non_register(walk_t *w) {
                     VMCS_GUEST_ACTIVITY, activity);
     }
 
-    // Interruptibility state.
     if (intr & VMX_INTERRUPTIBILITY_RESERVED_MASK) {
         return fail(w, SEC_GUEST_NONREG, "guest interruptibility bits 31:5 are reserved and must be 0", VMCS_GUEST_INTERRUPTIBILITY, intr);
     }
@@ -943,14 +927,13 @@ static bool check_guest_non_register(walk_t *w) {
         return fail(w, SEC_GUEST_NONREG, "an enclave interruption can't come with blocking by MOV SS", VMCS_GUEST_INTERRUPTIBILITY, intr);
     }
 
-    // Pending debug exceptions.
     uint64_t pending = w->read(VMCS_GUEST_PENDING_DBG);
     if (pending & VMX_PENDING_DBG_RESERVED_MASK) {
         return fail(w, SEC_GUEST_NONREG, "guest pending debug exceptions bits 11:4, 13, 15 and 63:17 are reserved and must be 0",
                     VMCS_GUEST_PENDING_DBG, pending);
     }
-    // A single step pending behind STI, MOV SS or HLT: BS is set exactly when
-    // TF single-steps instructions.
+    // With a single step pending behind STI, MOV SS or HLT, BS must be set
+    // exactly when TF single-steps instructions.
     if ((intr & sti_or_mov_ss) || activity == VMX_ACTIVITY_HLT) {
         bool btf = (w->read(VMCS_GUEST_DEBUGCTL) & IA32_DEBUGCTL_BTF) != 0;
         bool step = (rflags & RFLAGS_TF) && !btf;
@@ -970,8 +953,8 @@ static bool check_guest_non_register(walk_t *w) {
         }
     }
 
-    // A link pointer other than all ones names a shadow VMCS, whose header VM
-    // entry then reads from memory. This VMM uses none.
+    // Any other link pointer names a shadow VMCS, whose header VM entry then
+    // reads from memory. This VMM uses none.
     uint64_t link = w->read(VMCS_LINK_POINTER);
     if (link != VMCS_LINK_POINTER_NONE) {
         return fail(w, SEC_GUEST_NONREG, "the VMCS link pointer must be all ones (FFFFFFFF_FFFFFFFFH): this VMM uses no shadow VMCS",
@@ -980,10 +963,9 @@ static bool check_guest_non_register(walk_t *w) {
     return false;
 }
 
-// A guest that enters PAE paging (CR0.PG, CR4.PAE, not IA-32e mode) with EPT
-// gets its PDPTEs from the VMCS, and VM entry checks them as MOV to CR3 would.
-// Without EPT it reads them from guest memory, which this checker can't see.
-// SDM Vol. 3C, "Checks on Guest Page-Directory-Pointer-Table Entries".
+// A guest entering PAE paging under EPT gets its PDPTEs from the VMCS. Without
+// EPT they are in guest memory, which this checker can't see.
+// SDM Vol. 3C, "Checks on Guest Page-Directory-Pointer-Table Entries"
 static bool check_guest_pdptes(walk_t *w) {
     uint64_t cr0 = w->read(VMCS_GUEST_CR0);
     uint64_t cr4 = w->read(VMCS_GUEST_CR4);

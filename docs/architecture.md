@@ -88,6 +88,23 @@ The split follows from the firmware. Windows cannot boot without UEFI boot servi
 
 Other projects have done steps 5 to 7 before. [MiniVisor](https://github.com/tandasat/MiniVisorPkg) and [SimpleVisor](https://github.com/ionescu007/SimpleVisor) both run as UEFI code and virtualize every processor before the OS boots. Read their per-core launch and INIT/SIPI handling before writing this one.
 
+### Kernel entry contract
+
+`src/boot_info.h` and the loader's `Include/BootInfo.h` hold the layouts. This is what the two sides agree on besides them:
+
+- **Signature:** `kmain(boot_info, caller_phys)` in the System V AMD64 ABI. RDI holds the HHDM virtual address of `boot_info`. RSI holds the physical address of a `boot_caller_state_t`, which the firmware's identity map also maps.
+- **Calls:** hvboot calls the entry on the boot CPU first, then on each AP through `EFI_MP_SERVICES_PROTOCOL.StartupAllAPs()`, with the same `boot_info`. Calls never overlap.
+- **Return:** the kernel never returns. It puts the CPU in VMX root operation and resumes the caller as guest 0. VM entry loads the caller state, and the guest starts at `resume_rip` with RSP = `resume_rsp`, in `EnterKernel()`, which pops what it pushed and returns to hvboot. A kernel that fails halts that CPU instead.
+- **Boot services** are still running. Nothing calls `ExitBootServices()` until the OS that the firmware boots next does, as guest 0.
+- **CPU state:** interrupts are disabled, and the firmware's GDT and IDT are loaded. Every call runs on the same kernel stack, from its top, with RSP + 8 16-byte aligned.
+- **CR3** points at the loader's page tables. They map `[0, MaxPhys)` both to itself and at `hhdm_offset`, and the kernel's PT_LOAD segments at their `p_vaddr`.
+- **Addresses** stored in `boot_info` are physical.
+- **The memory map** is the firmware's, taken before the first call. The firmware and hvboot still use what it lists as usable and bootloader-reclaimable.
+- **Handed-over blocks** are the kernel, its page tables, `boot_info` and its memory map, the stack, the VMM pool and the log ring. All are `EfiReservedMemoryType` in the firmware's own map, and guest 0's EPT leaves them out.
+- **The VMM pool** is the only memory the kernel allocates from.
+- **The log ring** is already initialized, and the kernel keeps appending to it. Its address is 0 if the loader couldn't reserve one.
+- **The kernel image** is ET_EXEC for EM_X86_64, linked at or above 0xFFFFFFFF80000000 (`-mcmodel=kernel`), with no relocations.
+
 ## CPU virtualization
 
 Each guest has its own VMCS on every thread, 40 in total, and vCPU n always runs on hardware thread n. There is no scheduler. The only CPU decision the VMM makes is which guest the whole machine runs.

@@ -5,9 +5,8 @@
 #include "acpi/fadt.h"
 #include "test.h"
 
-// FADTs are built as a revision 6 acpi_fadt_t and cut to the length under
-// test. fadt_parse() trusts the checksum acpi_table_find() already checked,
-// so these tables don't set one.
+// Built as a revision 6 FADT and cut to the length under test, with no checksum,
+// because acpi_table_find() checks it before fadt_parse() runs.
 
 static acpi_gas_t io_gas(uint8_t bit_width, uint8_t access_size, uint64_t port) {
     return (acpi_gas_t){
@@ -30,8 +29,8 @@ static acpi_fadt_t new_fadt(uint8_t revision, uint32_t length) {
     return fadt;
 }
 
-// Copies the first fadt->header.length bytes to a heap block of exactly that
-// size, so ASan catches a read past the table's end.
+// A heap block of exactly header.length bytes, so ASan catches a read past the
+// table's end.
 static acpi_sdt_header_t *heap_table(const acpi_fadt_t *fadt) {
     size_t length = fadt->header.length;
     acpi_sdt_header_t *table = malloc(length);
@@ -50,18 +49,15 @@ static bool gas_eq(acpi_gas_t a, acpi_gas_t b) {
 #define GAS_ACCESS_WORD      2
 #define GAS_ACCESS_DWORD     3
 
-// The target's FADT, dumped from /sys/firmware/acpi/tables/FACP on its Arch
-// install: AMI firmware, OEM "ALASKA", revision 6, 276 bytes, the whole
-// revision 6 layout. As AMI firmware does, it fills both the legacy and the X_
-// fields with the same registers.
+// Dumped from /sys/firmware/acpi/tables/FACP on the target. AMI firmware fills
+// both the legacy and the X_ fields with the same registers.
 static const uint8_t target_fadt_bytes[] = {
 #embed "fixtures/target-fadt.bin"
 };
 
 _Static_assert(sizeof target_fadt_bytes == sizeof(acpi_fadt_t), "the target's FADT is the full revision 6 layout");
 
-// The target's values. TARGET_FLAGS has FADT_FLAG_RESET_REG_SUP set, and
-// TMR_VAL_EXT, HW_REDUCED_ACPI and LOW_POWER_S0_IDLE_CAPABLE clear.
+// The target's values.
 #define TARGET_PM1A_CNT  0x1804
 #define TARGET_PM_TMR    0x1808
 #define TARGET_RESET     0xCF9
@@ -70,8 +66,6 @@ _Static_assert(sizeof target_fadt_bytes == sizeof(acpi_fadt_t), "the target's FA
 #define TARGET_FLAGS     0x0003C6E5u
 #define TARGET_BOOT_ARCH FADT_BOOT_ARCH_PCIE_ASPM_CONTROLS
 
-// A copy of the target's FADT for a test to change. fadt_parse() doesn't check
-// the checksum, so a change doesn't have to fix it.
 static acpi_fadt_t target_fadt(void) {
     acpi_fadt_t fadt;
     memcpy(&fadt, target_fadt_bytes, sizeof fadt);
@@ -103,8 +97,8 @@ static void test_target(void) {
     CHECK_EQ(info.reset_value, TARGET_RESET_VAL);
     CHECK(gas_eq(info.sleep_control, (acpi_gas_t){0}));
     CHECK(gas_eq(info.sleep_status, (acpi_gas_t){0}));
-    // X_PM1b_CNT_BLK has a space ID and an access size, but address 0, and
-    // the legacy PM1b port is 0 too: there is no PM1b block.
+    // Both PM1b fields have address 0, so there is no PM1b block, even though the
+    // X_ field has a space ID and an access size.
     CHECK(fadt.x_pm1b_cnt_blk.space_id == ACPI_GAS_SPACE_SYSTEM_IO && fadt.x_pm1b_cnt_blk.address == 0);
     CHECK(gas_eq(info.pm1b_cnt, (acpi_gas_t){0}));
     free(table);
@@ -113,8 +107,7 @@ static void test_target(void) {
     CHECK_EQ(fadt_parse(&fadt.header, nullptr), KSTATUS_INVALID_ARGUMENT);
 }
 
-// When an X_ field's address is nonzero it wins, even when the legacy field
-// names a different port.
+// A nonzero X_ address wins, even when the legacy field names a different port.
 static void test_x_fields_win(void) {
     acpi_fadt_t fadt = target_fadt();
     fadt.x_pm1a_cnt_blk = io_gas(16, GAS_ACCESS_WORD, 0x404);
@@ -129,8 +122,8 @@ static void test_x_fields_win(void) {
     CHECK(gas_eq(info.pm_tmr, mem_gas(32, GAS_ACCESS_DWORD, 0xFED80408ull)));
 }
 
-// With the X_ fields zeroed, the legacy ports become System I/O GAS, as wide
-// as their LEN fields say, with an undefined access size.
+// With the X_ fields zeroed, the legacy ports become System I/O GAS, as wide as
+// their LEN fields say, with an undefined access size.
 static void test_legacy_fields(void) {
     acpi_fadt_t fadt = target_fadt();
     fadt.x_pm1a_cnt_blk = (acpi_gas_t){0};
@@ -158,9 +151,8 @@ static void test_legacy_fields(void) {
     CHECK_EQ(info.pm1a_cnt.bit_width, 16);
 }
 
-// An ACPI 1.0 FADT ends after flags: no reset register, no X_ fields, no sleep
-// registers. The bytes after it in memory hold values that belong to no table
-// and must not be read.
+// An ACPI 1.0 FADT ends after flags. The bytes after it in memory belong to no
+// table and must not be read.
 static void check_acpi1(const acpi_sdt_header_t *table) {
     fadt_info_t info;
     CHECK_EQ(fadt_parse(table, &info), KSTATUS_SUCCESS);
@@ -182,11 +174,10 @@ static void test_acpi1(void) {
     fadt.x_pm1a_cnt_blk = io_gas(16, GAS_ACCESS_WORD, 0x404);
     fadt.sleep_control_reg = io_gas(8, GAS_ACCESS_BYTE, 0x500);
 
-    // The full structure is in memory, X_ values included, past the 116
-    // bytes the header claims.
+    // The full structure is in memory, past the 116 bytes the header claims.
     check_acpi1(&fadt.header);
 
-    // A heap copy of exactly 116 bytes, so ASan catches any read past the end.
+    // Exactly 116 bytes, so ASan catches any read past the end.
     acpi_sdt_header_t *table = heap_table(&fadt);
     check_acpi1(table);
     free(table);
@@ -199,8 +190,7 @@ static void test_acpi1(void) {
     free(table);
 }
 
-// An ACPI 2.0 FADT (revision 3, 244 bytes) has the X_ fields but stops before
-// the sleep registers.
+// Revision 3, 244 bytes: has the X_ fields but stops before the sleep registers.
 static void test_acpi2(void) {
     acpi_fadt_t fadt = target_fadt();
     fadt.header.revision = 3;
@@ -216,8 +206,8 @@ static void test_acpi2(void) {
     free(table);
 }
 
-// A HW-reduced platform has no fixed ACPI hardware: it sleeps through the
-// sleep control and status registers, and every PM block is absent.
+// A HW-reduced platform sleeps through the sleep control and status registers,
+// and every PM block is absent.
 static void test_hw_reduced(void) {
     acpi_fadt_t fadt = new_fadt(6, sizeof(acpi_fadt_t));
     fadt.flags = FADT_FLAG_HW_REDUCED_ACPI | FADT_FLAG_LOW_POWER_S0_IDLE_CAPABLE;
@@ -236,8 +226,8 @@ static void test_hw_reduced(void) {
     CHECK(gas_eq(info.sleep_status, mem_gas(8, GAS_ACCESS_BYTE, 0xFE000001ull)));
 }
 
-// The table may sit at any address: one byte past an aligned one, every
-// multi-byte field is misaligned, and UBSan would flag a non-packed read.
+// One byte past an aligned address, every multi-byte field is misaligned, and
+// UBSan would flag a non-packed read.
 static void test_misaligned(void) {
     acpi_fadt_t fadt = target_fadt();
     uint8_t *block = malloc(sizeof fadt + 1);

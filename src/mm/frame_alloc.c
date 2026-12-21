@@ -72,9 +72,8 @@ kstatus_t frame_alloc_init(frame_alloc_t *fa, uint64_t base_phys, uint64_t size,
     for (uint64_t word = 0; word < words; word++) {
         fa->bitmap[word] = 0;
     }
-    // The bitmap's own frames are never handed out.
     mark(fa, 0, bitmap_frames, true);
-    // Neither are the bits past the last frame, in the last word.
+    // Mark the bits past the last frame used too, so they are never handed out.
     mark(fa, frame_count, words * BITS_PER_WORD - frame_count, true);
 
     return KSTATUS_SUCCESS;
@@ -103,7 +102,6 @@ kstatus_t frame_alloc(frame_alloc_t *fa, uint64_t count, uint64_t align, uint64_
             *phys_out = fa->base_phys + (start << PAGE_SHIFT);
             return KSTATUS_SUCCESS;
         }
-        // Resume at the first free frame after used.
         start = align_frame(fa, find_free(fa, used + 1), align_frames);
     }
 
@@ -120,7 +118,6 @@ kstatus_t frame_free(frame_alloc_t *fa, uint64_t phys, uint64_t count) {
         return KSTATUS_INVALID_ARGUMENT;
     }
 
-    // Double free check.
     if (find_free(fa, first) < first + count) {
         return KSTATUS_INVALID_ARGUMENT;
     }

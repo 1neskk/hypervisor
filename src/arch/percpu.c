@@ -9,16 +9,15 @@
 static const gdt_t gdt_template = {
     .seg = {
         {0},
-        {0x0000, 0x0000, 0x00, 0x9B, 0x20, 0x00}, // Code segment
-        {0x0000, 0x0000, 0x00, 0x93, 0x00, 0x00}, // Data segment
+        {0x0000, 0x0000, 0x00, 0x9B, 0x20, 0x00}, // Code
+        {0x0000, 0x0000, 0x00, 0x93, 0x00, 0x00}, // Data
     },
 };
 
-// The boot CPU's area, static because percpu_init_boot() runs before the frame
-// allocator exists.
+// Static, because percpu_init_boot() runs before the frame allocator exists.
 static percpu_t boot_area;
 
-// Every usable processor's area, by processor number, once percpu_init() ran.
+// By processor number, once percpu_init() ran.
 static percpu_t **areas;
 static uint32_t area_count;
 
@@ -32,17 +31,16 @@ static inline uint16_t store_tr(void) {
     return selector;
 }
 
-// Fills an area: who the CPU is, the GDT, and a TSS whose IST slots point at
-// the top of the area's own stacks, since stacks grow down (SDM Vol. 3A,
-// "Interrupt Stack Table"). The TSS descriptor is written as available, so an
-// area a CPU loaded can be prepared again.
+// The IST slots point at the top of the area's stacks, which grow down. The TSS
+// descriptor is written as available, so a loaded area can be prepared again.
+// SDM Vol. 3A, "Interrupt Stack Table"
 static kstatus_t percpu_prepare(percpu_t *cpu, uint32_t index, uint32_t apic_id) {
     cpu->self = cpu;
     cpu->index = index;
     cpu->apic_id = apic_id;
     cpu->gdt = gdt_template;
-    // IST slots are 1-based in the IDT gate and 0-based in the TSS. An I/O map
-    // base past the TSS limit means the TSS has no I/O permission bitmap.
+    // IST slots are 1-based in the gate and 0-based in the TSS. An I/O map base
+    // past the TSS limit means there is no I/O permission bitmap.
     cpu->tss = (tss64_t){
         .ist = {
             [IST_DF - 1]  = (uint64_t)(cpu->ist_df + IST_STACK_SIZE),
@@ -54,14 +52,9 @@ static kstatus_t percpu_prepare(percpu_t *cpu, uint32_t index, uint32_t apic_id)
     return write_tss(&cpu->gdt.tss, (uint64_t)&cpu->tss);
 }
 
-// Makes a prepared area this CPU's. LTR reads the TSS descriptor from the GDT,
-// so it comes after LGDT. The GS base comes last: reload_gdt loads GS with a
-// selector, and in 64-bit mode that sets the GS base from the descriptor, zero
-// here; only WRMSR sets all 64 bits (SDM Vol. 3A, "Segment Loading Instructions
-// in IA-32e Mode").
-//
-// LTR marks the descriptor busy, so loading an area again raises #GP unless
-// percpu_prepare() ran in between.
+// GS base comes last, because loading GS in reload_gdt zeroes it. LTR marks the
+// descriptor busy, so loading an area twice raises #GP unless prepared again.
+// SDM Vol. 3A, "Segment Loading Instructions in IA-32e Mode"
 static void percpu_load(percpu_t *cpu) {
     __asm__ volatile("cli" : : : "memory", "cc"); // the VMM runs with interrupts off
 
@@ -70,12 +63,11 @@ static void percpu_load(percpu_t *cpu) {
         .base  = (uint64_t)&cpu->gdt,
     };
     reload_gdt(&gdt_ptr, GDT_KERNEL_CODE_SELECTOR, GDT_KERNEL_DATA_SELECTOR); // lgdt + reload CS/SS/DS/ES/FS/GS
-    load_tss(GDT_TSS_SELECTOR);                                               // ltr
+    load_tss(GDT_TSS_SELECTOR);
     wrmsr(IA32_GS_BASE, (uint64_t)cpu);
 }
 
-// Checks that this CPU uses `cpu` now, from what it reads back, not from what
-// was written.
+// Reads the registers back instead of trusting what was written.
 static kstatus_t percpu_check_loaded(percpu_t *cpu) {
     gdt_ptr_t gdtr;
     store_gdtr(&gdtr);
@@ -130,9 +122,8 @@ kstatus_t percpu_init(const acpi_platform_t *platform, heap_t *heap) {
         puts(".\n");
         return KSTATUS_NOT_FOUND;
     }
-    // ACPI asks firmware to list the boot processor first (ACPI 6.5, "MADT
-    // Processor Local APIC / SAPIC Structure Entry Order"). Numbering still
-    // works if it didn't.
+    // ACPI asks firmware to list the boot CPU first, but numbering works without.
+    // ACPI 6.5, "MADT Processor Local APIC / SAPIC Structure Entry Order"
     if (boot_index != 0) {
         puts("[percpu] WARNING: The boot CPU is MADT processor ");
         putdec(boot_index);
@@ -148,8 +139,7 @@ kstatus_t percpu_init(const acpi_platform_t *platform, heap_t *heap) {
     areas = table;
     area_count = count;
 
-    // A failure part way leaves the areas already handed out allocated. The
-    // boot panics on it anyway.
+    // A failure here leaks the areas already allocated, but the boot panics anyway.
     for (uint32_t i = 0; i < count; i++) {
         if (i == boot_index) {
             boot_area.index = i;

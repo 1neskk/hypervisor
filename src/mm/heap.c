@@ -4,7 +4,6 @@ static inline uint64_t round_up(uint64_t size) {
     return (size + HEAP_ALIGN - 1) & ~(uint64_t)(HEAP_ALIGN - 1);
 }
 
-// The block whose payload starts at `ptr`, or null if no block's does.
 static heap_block_t *block_of(const heap_t *heap, const void *ptr) {
     if (!ptr || ((uintptr_t)ptr & (HEAP_ALIGN - 1))) {
         return nullptr;
@@ -32,7 +31,6 @@ kstatus_t heap_init(heap_t *heap, void *base, uint64_t size) {
         return KSTATUS_INVALID_ARGUMENT;
     }
 
-    // One free block covers the whole region.
     heap_block_t *block = (heap_block_t *)base;
     block->next = nullptr;
     block->prev = nullptr;
@@ -46,8 +44,8 @@ kstatus_t heap_init(heap_t *heap, void *base, uint64_t size) {
     return KSTATUS_SUCCESS;
 }
 
-// Takes a block out of the list. Only a merge does this: a block that is handed
-// out stays in the list, marked used, so its neighbours are always reachable.
+// Only a merge unlinks a block. One that is handed out stays in the list, marked
+// used, so its neighbours are always reachable.
 static void unlink(heap_t *heap, heap_block_t *block) {
     if (block->prev) {
         block->prev->next = block->next;
@@ -59,7 +57,6 @@ static void unlink(heap_t *heap, heap_block_t *block) {
     }
 }
 
-// Absorbs the free block behind `block`, if there is one.
 static void merge_forward(heap_t *heap, heap_block_t *block) {
     if (!block->next || (block->next->flags & HEAP_BLOCK_FREE) == 0) {
         return;
@@ -88,7 +85,6 @@ kstatus_t heap_alloc(heap_t *heap, uint64_t size, void **out) {
     bool split = held >= need + HEAP_HEADER_SIZE + HEAP_MIN_SIZE;
     uint64_t leftover = split ? held - need - HEAP_HEADER_SIZE : 0;
 
-    // The whole block leaves the free pool, and the tail comes back as its own.
     block->flags &= ~(uint64_t)HEAP_BLOCK_FREE;
     heap->free_bytes -= held;
 
@@ -98,8 +94,6 @@ kstatus_t heap_alloc(heap_t *heap, uint64_t size, void **out) {
         tail->flags = HEAP_BLOCK_FREE;
         block->size = need;
 
-        // The tail goes in right behind the block being handed out, where the
-        // caller's payload ends.
         tail->next = block->next;
         tail->prev = block;
         if (block->next) {

@@ -8,10 +8,8 @@
 #define GiB (1ull << 30)
 #define MiB (1ull << 20)
 
-// Table pages come from a static pool, described as fake physical addresses
-// so the tree sees what it sees in the kernel: page-aligned, addressable, and
-// reachable through to_virt() before anything maps it. The fake addresses
-// matter only to to_virt(): the EPT's identity map never reads them.
+// Table pages come from a static pool, described as fake physical addresses that
+// only to_virt() reads.
 #define POOL_BASE  0x7000000000ull
 #define POOL_PAGES 512
 
@@ -42,10 +40,8 @@ static pagetable_t new_ept(uint64_t max_page_size) {
     return ept;
 }
 
-// ---------------------------------------------------------------------------
-// The layout under test, a synthetic desktop: default WB; in the first 1 MiB,
-// RAM WB, the VGA window UC and the ROMs WP; an 8 MiB UC range below 2 GiB
-// for stolen graphics memory, and the PCI hole from 3 GiB to 4 GiB UC.
+// A synthetic desktop, default WB. First 1 MiB: RAM WB, VGA window UC, ROMs WP.
+// UC: 8 MiB of stolen graphics memory below 2 GiB, and the 3-4 GiB PCI hole.
 
 static mtrr_state_t desktop_mtrrs(void) {
     mtrr_state_t m = {
@@ -90,11 +86,9 @@ static const region_t *region_of(uint64_t addr) {
     return nullptr;
 }
 
-// ---------------------------------------------------------------------------
-// Reading the tree back the way the CPU does. SDM Vol. 3C, "EPT Translation
-// Mechanism": an entry is present when any of bits 2:0 is set; bit 7 in a
-// PDPTE or PDE maps a 1 GiB or 2 MiB page; bits 5:3 of a leaf are its memory
-// type and bit 6 is IPAT.
+// Reads the tree back the way the CPU does. In a leaf, bits 5:3 are the memory
+// type, bit 6 is IPAT, and bit 7 marks a large page.
+// SDM Vol. 3C, "EPT Translation Mechanism"
 
 typedef struct {
     uint64_t leaves[4]; // by level: 1 GiB at 1, 2 MiB at 2, 4 KiB at 3
@@ -146,7 +140,7 @@ static void walk_table(const uint64_t *table, int level, uint64_t base, uint64_t
             check_leaf(entry, level, start, limit, holes, hole_count, r);
             continue;
         }
-        // A table entry: R, W and X, so the leaf alone decides, and nothing else.
+        // R, W and X, so the leaf alone decides, and nothing else.
         CHECK_EQ(entry & ~PTE_ADDR_MASK, 0x7);
         const uint64_t *next = pool_virt(entry & PTE_ADDR_MASK);
         CHECK(next);
@@ -156,9 +150,9 @@ static void walk_table(const uint64_t *table, int level, uint64_t base, uint64_t
     }
 }
 
-// Every leaf maps its own address with its region's type and lies inside
-// [0, limit), inside one region and outside every hole. Leaves never overlap,
-// so when they add up to limit minus the holes, every other address is mapped.
+// Every leaf must map its own address, with one region's type and outside the
+// holes. Leaves never overlap, so when they add up to limit minus the holes,
+// every other address is mapped.
 static tree_report_t check_identity(const pagetable_t *ept, uint64_t limit, const ept_hole_t *holes,
                                     size_t hole_count) {
     tree_report_t r = {.ok = true};
@@ -203,10 +197,8 @@ static void check_unmapped(const pagetable_t *ept, uint64_t addr) {
     CHECK_EQ(pagetable_translate(ept, addr, &phys, &size), KSTATUS_NOT_FOUND);
 }
 
-// ---------------------------------------------------------------------------
-
-// 8 GiB with two holes: VMM memory starting one page past a 2 MiB boundary
-// and ending one page past another, and a whole aligned GiB.
+// One hole starts and ends one page past a 2 MiB boundary, and the other is a
+// whole aligned GiB.
 static const ept_hole_t DESKTOP_HOLES[] = {
     {0x20001000, 64 * MiB},
     {5 * GiB, GiB},
@@ -256,13 +248,12 @@ static void test_identity_map(void) {
     CHECK_PAGE(&ept, 0x241FF000, PAGE_SIZE, MTRR_TYPE_WB);
     CHECK_PAGE(&ept, 0x24200000, PAGE_SIZE_2M, MTRR_TYPE_WB);
 
-    // The tree is cheap: PML4, one PDPT, two page directories for the split
-    // GiBs, and three page tables (below 1 MiB, and one at each hole edge).
+    // PML4, one PDPT, two page directories for the split GiBs, and three page
+    // tables (below 1 MiB, and one at each hole edge).
     CHECK_EQ(pool_used, 1 + 1 + 2 + 3);
 }
 
-// With 2 MiB EPT pages only, the same layout lands in 2 MiB pages where it
-// would have used 1 GiB ones.
+// The same layout lands in 2 MiB pages where it would have used 1 GiB ones.
 static void test_identity_map_2m(void) {
     mtrr_state_t mtrr = desktop_mtrrs();
     pagetable_t ept = new_ept(PAGE_SIZE_2M);
@@ -275,8 +266,8 @@ static void test_identity_map_2m(void) {
     CHECK_PAGE(&ept, 3 * GiB, PAGE_SIZE_2M, MTRR_TYPE_UC);
 }
 
-// The target's size: MAXPHYADDR 46, so 64 TiB of guest-physical space. Almost
-// all of it is 1 GiB pages, 512 to a PDPT, so the tree stays near 130 pages.
+// The target's MAXPHYADDR, 64 TiB of guest-physical space. Almost all of it is
+// 1 GiB pages, 512 to a PDPT, so the tree stays near 130 pages.
 static void test_identity_map_46_bits(void) {
     mtrr_state_t mtrr = desktop_mtrrs();
     pagetable_t ept = new_ept(PAGE_SIZE_1G);
@@ -300,9 +291,8 @@ static void test_identity_map_46_bits(void) {
     CHECK_PAGE(&ept, 0x6E004000, PAGE_SIZE, MTRR_TYPE_WB);
 }
 
-// Edges between ranges of one type do not split pages: fixed ranges all WB
-// under a WB variable range, and two WB ranges that meet at 1.5 GiB, still
-// make 1 GiB pages.
+// Edges between ranges of one type don't split pages: fixed ranges under a WB
+// variable range, and two WB ranges that meet at 1.5 GiB, still make 1 GiB pages.
 static void test_merges_runs(void) {
     mtrr_state_t mtrr = {
         .enabled = true,
@@ -403,10 +393,8 @@ static void test_refuses(void) {
     CHECK_PAGE(&ept, (1ull << 47) - 1, GiB, MTRR_TYPE_WB);
 }
 
-// SDM Vol. 3C, "Extended-Page-Table Pointer (EPTP)": bits 2:0 the memory type
-// of the EPT paging structures (6, WB), bits 5:3 the walk length minus one
-// (3), bit 6 the accessed and dirty flags (off), bits 11:7 zero, then the
-// PML4's address.
+// Bits 2:0 are the memory type (6, WB), 5:3 the walk length minus one, and 6 the
+// accessed and dirty flags (off). SDM Vol. 3C, "Extended-Page-Table Pointer (EPTP)"
 static void test_ept_pointer(void) {
     pagetable_t ept = new_ept(PAGE_SIZE_1G);
     CHECK_EQ(ept_pointer(&ept), POOL_BASE | 6 | (3 << 3));

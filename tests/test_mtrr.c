@@ -3,8 +3,8 @@
 #include "arch/mtrr.h"
 #include "test.h"
 
-// A fake RDMSR over a table of (index, value) pairs. Reading an MSR outside the
-// table is a test failure: on the CPU, an MSR that does not exist raises #GP.
+// Reading an MSR outside this table fails the test, because on the CPU an MSR
+// that doesn't exist raises #GP.
 #define MAX_MSRS   128
 #define PHYS_BITS  46 // MAXPHYADDR on the target, an i7-12700K
 #define GiB        (1ull << 30)
@@ -47,8 +47,7 @@ static uint64_t fake_rdmsr(uint32_t msr) {
     return 0;
 }
 
-// IA32_MTRRCAP and IA32_MTRR_DEF_TYPE, laid out as SDM Vol. 3A, "MTRR Feature
-// Identification" and "IA32_MTRR_DEF_TYPE MSR" draw them.
+// SDM Vol. 3A, "MTRR Feature Identification" and "IA32_MTRR_DEF_TYPE MSR"
 static void set_cap(uint64_t vcnt, bool fix) {
     fake_set(0xFE, vcnt | (fix ? 1ull << 8 : 0));
 }
@@ -57,8 +56,7 @@ static void set_def_type(uint64_t type, bool fe, bool e) {
     fake_set(0x2FF, type | (fe ? 1ull << 10 : 0) | (e ? 1ull << 11 : 0));
 }
 
-// The eleven fixed-range MSRs, each byte one type, the lowest address in the
-// lowest byte.
+// Each byte holds one type, the lowest address in the lowest byte.
 static const uint32_t FIXED_MSRS[] = {0x250, 0x258, 0x259, 0x268, 0x269, 0x26A, 0x26B, 0x26C, 0x26D, 0x26E, 0x26F};
 
 static uint64_t repeat(uint8_t type) {
@@ -98,9 +96,8 @@ static void test_bad_arguments(void) {
     CHECK_EQ(mtrr_read(&state, fake_rdmsr, PHYS_BITS), KSTATUS_SUCCESS);
 }
 
-// E clear: everything is UC, and the registers that hold undefined values
-// after a reset are neither read nor checked. The default type here is a
-// reserved one, and the fake has no fixed or variable MSRs to read.
+// With E clear, the other registers are undefined and must not be read or checked.
+// The default type here is reserved, and the fake has no other MSRs.
 static void test_disabled(void) {
     fake_reset();
     set_cap(10, true);
@@ -116,17 +113,16 @@ static void test_disabled(void) {
     CHECK_EQ(mtrr_next_edge(&state, 0), UINT64_MAX);
 }
 
-// The first 1 MiB from the fixed ranges: RAM write-back, the legacy VGA window
-// uncached, the option and system ROMs write-protected. A variable range
-// that covers the same addresses loses to them while they are on.
+// The first 1 MiB: RAM WB, the VGA window UC, the ROMs WP. A variable range over
+// the same addresses loses to the fixed ranges while they are on.
 static void set_legacy_fixed(void) {
     set_fixed_all(MTRR_TYPE_WB);
     fake_set(0x259, repeat(MTRR_TYPE_UC)); // 0xA0000-0xBFFFF
     for (uint32_t msr = 0x268; msr <= 0x26F; msr++) {
         fake_set(msr, repeat(MTRR_TYPE_WP)); // 0xC0000-0xFFFFF
     }
-    // One MSR with two types in it, to pin the byte order: 0xC8000-0xCBFFF
-    // UC in bytes 0-3, 0xCC000-0xCFFFF WP in bytes 4-7.
+    // Two types in one MSR, to pin the byte order: 0xC8000-0xCBFFF UC in bytes
+    // 0-3, 0xCC000-0xCFFFF WP in bytes 4-7.
     fake_set(0x269, 0x0505050500000000ull);
 }
 
@@ -187,8 +183,8 @@ static void test_fixed_ranges(void) {
     CHECK_EQ(mtrr_type(&state, 0xA0000), MTRR_TYPE_WB);
 }
 
-// Default UC, RAM write-back through one large range, and a UC range inside it
-// that wins by overlap.
+// Default UC, RAM WB through one large range, and a UC range inside it that wins
+// by overlap.
 static void test_variable_ranges(void) {
     fake_reset();
     set_cap(4, false);
@@ -223,8 +219,8 @@ static void test_variable_ranges(void) {
     CHECK_EQ(mtrr_next_edge(&state, 4 * GiB), 64 * GiB);
     CHECK_EQ(mtrr_next_edge(&state, 64 * GiB), UINT64_MAX);
 
-    // The PHYSBASE bits under the mask are ignored, as the CPU's compare
-    // ignores them: a base 1 MiB into a 1 GiB range still starts it at 3 GiB.
+    // The CPU's compare ignores PHYSBASE bits under the mask, so a base 1 MiB into
+    // a 1 GiB range still starts it at 3 GiB.
     set_variable(1, 3 * GiB + MiB, GiB, MTRR_TYPE_UC);
     CHECK_EQ(read_state(&state), KSTATUS_SUCCESS);
     CHECK_EQ(state.variable[1].base, 3 * GiB);
@@ -262,8 +258,8 @@ static void test_overlaps(void) {
     }
 }
 
-// Firmware data is untrusted: a reserved type in a register in effect fails
-// the read and leaves the caller's state as it was.
+// A reserved type in a register in effect fails the read and leaves the caller's
+// state as it was.
 static void test_reserved_types(void) {
     mtrr_state_t before, state;
     memset(&before, 0x5A, sizeof(before));
@@ -296,8 +292,8 @@ static void test_reserved_types(void) {
         CHECK_EQ(read_state(&state), reserved ? KSTATUS_MALFORMED : KSTATUS_SUCCESS);
     }
 
-    // Registers not in effect are not checked: a range whose valid bit is
-    // clear, or fixed ranges with FE clear.
+    // Registers not in effect are not checked: a range whose valid bit is clear,
+    // or fixed ranges with FE clear.
     fake_reset();
     set_cap(1, true);
     set_def_type(MTRR_TYPE_UC, false, true);
@@ -315,8 +311,8 @@ static void test_noncontiguous_mask(void) {
     set_cap(2, false);
     set_def_type(MTRR_TYPE_UC, false, true);
     set_variable(0, 0, 4 * GiB, MTRR_TYPE_WB);
-    // Mask bits 45:31 and 29:12: bit 30 clear between set bits, so the 1 GiB
-    // range repeats at 0 and 1 GiB, 2 and 3 GiB, and so on.
+    // Bit 30 is clear between set bits, so the 1 GiB range repeats at 0 and
+    // 1 GiB, 2 and 3 GiB, and so on.
     fake_set(0x202, MTRR_TYPE_WB);
     fake_set(0x203, (ADDR_BITS & ~(1ull << 30)) | (1ull << 11));
 
@@ -364,12 +360,9 @@ static void test_variable_count_cap(void) {
     CHECK_EQ(mtrr_type(&state, 8 * GiB), MTRR_TYPE_WB);
 }
 
-// A synthetic layout modeled on a typical Alder Lake desktop with 32 GiB of
-// RAM. It is not the target's: its MTRRs need root to read, and the VMM
-// prints them at boot, so a fixture from that report can replace this one.
-// Default WB, so RAM needs no range; the first 1 MiB from the fixed ranges;
-// UC for the graphics stolen memory below the PCI hole, for the PCI hole from
-// 3 GiB to 4 GiB, and for a 256 GiB above-4G window where 64-bit BARs go.
+// Modeled on an Alder Lake desktop with 32 GiB, not dumped from the target. UC:
+// stolen graphics memory, the 3-4 GiB PCI hole, and a 256 GiB window for 64-bit
+// BARs. A fixture from the VMM's boot report could replace it.
 static void test_alder_lake_like(void) {
     fake_reset();
     set_cap(10, true);

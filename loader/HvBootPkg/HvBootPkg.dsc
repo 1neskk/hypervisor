@@ -1,8 +1,5 @@
 ## @file
-#  HvBoot platform description file.
-#
 #  Builds the HvBoot UEFI application.
-#
 ##
 
 [Defines]
@@ -16,7 +13,6 @@
   SKUID_IDENTIFIER               = DEFAULT
 
 [LibraryClasses]
-  # Common entry point and table libraries.
   UefiApplicationEntryPoint|MdePkg/Library/UefiApplicationEntryPoint/UefiApplicationEntryPoint.inf
   StackCheckLib|MdePkg/Library/StackCheckLibNull/StackCheckLibNull.inf
   StackCheckFailureHookLib|MdePkg/Library/StackCheckFailureHookLibNull/StackCheckFailureHookLibNull.inf
@@ -24,7 +20,6 @@
   UefiRuntimeServicesTableLib|MdePkg/Library/UefiRuntimeServicesTableLib/UefiRuntimeServicesTableLib.inf
   UefiLib|MdePkg/Library/UefiLib/UefiLib.inf
   FileHandleLib|MdePkg/Library/UefiFileHandleLib/UefiFileHandleLib.inf
-  # Base libraries.
   BaseLib|MdePkg/Library/BaseLib/BaseLib.inf
   RegisterFilterLib|MdePkg/Library/RegisterFilterLibNull/RegisterFilterLibNull.inf
   BaseMemoryLib|MdePkg/Library/BaseMemoryLib/BaseMemoryLib.inf
@@ -32,16 +27,14 @@
   PrintLib|MdePkg/Library/BasePrintLib/BasePrintLib.inf
   PcdLib|MdePkg/Library/BasePcdLibNull/BasePcdLibNull.inf
   DevicePathLib|MdePkg/Library/UefiDevicePathLib/UefiDevicePathLib.inf
-  # DEBUG() goes to COM1 via direct port I/O, so it keeps working after
-  # ExitBootServices() (visible with -serial stdio).
+  # DEBUG() goes to COM1 through port I/O, so it needs no boot service.
   DebugLib|MdePkg/Library/BaseDebugLibSerialPort/BaseDebugLibSerialPort.inf
   DebugPrintErrorLevelLib|MdePkg/Library/BaseDebugPrintErrorLevelLib/BaseDebugPrintErrorLevelLib.inf
   SerialPortLib|PcAtChipsetPkg/Library/SerialIoLib/SerialIoLib.inf
   IoLib|MdePkg/Library/BaseIoLibIntrinsic/BaseIoLibIntrinsic.inf
 
 [PcdsFixedAtBuild]
-  # Enable DEBUG() code and asserts in DEBUG builds (the DEC default, 0,
-  # leaves every DEBUG() call compiled out).
+  # The DEC default, 0, leaves every DEBUG() call compiled out.
   gEfiMdePkgTokenSpaceGuid.PcdDebugPropertyMask|0x2F
   gEfiMdePkgTokenSpaceGuid.PcdFixedDebugPrintErrorLevel|0xFFFFFFFF
   # The DEC default (0x80000000) only prints DEBUG_ERROR; add WARN and INFO.

@@ -3,7 +3,6 @@
 #include "panic.h"
 #include "serial.h"
 
-// I/O ports are 16 bits wide.
 #define IO_PORT_MAX 0xFFFFu
 
 void platform_reset(void) {

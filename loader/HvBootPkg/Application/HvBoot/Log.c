@@ -9,38 +9,23 @@
 
 #include "HvBoot.h"
 
-//
-// Longest message LogPrint() writes, prefix included; longer ones are cut.
-//
+// Prefix included. LogPrint() cuts longer messages.
 #define LOG_MESSAGE_SIZE  256
 
-//
-// The log ring, once LogAllocate() has reserved it.
-//
+// NULL until LogAllocate() has reserved the ring.
 STATIC volatile HVLOG_HEADER  *mLog;
 STATIC volatile UINT8         *mLogData;
 
-//
 // The text consoles LogPrint() writes to, found on its first call.
-//
 #define LOG_MAX_SCREENS  4
 
 STATIC EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL  *mScreens[LOG_MAX_SCREENS];
 STATIC UINTN                            mScreenCount;
 STATIC BOOLEAN                          mScreensFound;
 
-/**
-  Reserves the debug log ring (HvLog.h) and writes its header. Prefers
-  HVLOG_PREFERRED_PHYS; if those pages still hold a ring of the same size
-  from the previous run, its text is kept, the stream continues, and
-  BootStart marks where this boot begins.
-
-  Logs nothing itself, so the caller decides what the first line says. Must
-  run before HandoffAllocate().
-
-  @param[out] Log   Physical address of the ring.
-  @param[out] Kept  TRUE if the previous run's text was kept.
-**/
+// Reserves the ring, at HVLOG_PREFERRED_PHYS if it can. A ring left there by the
+// previous run keeps its text, and *Kept is TRUE. Logs nothing itself. Must run
+// before HandoffAllocate().
 EFI_STATUS LogAllocate(
     OUT EFI_PHYSICAL_ADDRESS  *Log,
     OUT BOOLEAN               *Kept
@@ -73,8 +58,7 @@ EFI_STATUS LogAllocate(
     MemoryFence ();
 
     if (*Kept) {
-        // End the previous run's last line, in case it died mid-line, so
-        // this boot's text starts on a line of its own.
+        // The previous run may have died mid-line, so end its last line.
         Head = Header->Head;
         if (Head != 0 && Data[(Head - 1) & (HVLOG_DATA_SIZE - 1)] != '\n') {
             Data[Head & (HVLOG_DATA_SIZE - 1)] = '\n';
@@ -99,11 +83,8 @@ EFI_STATUS LogAllocate(
     return EFI_SUCCESS;
 }
 
-/**
-  Stops writing to the log ring. Once the boot processor runs as guest 0, the
-  ring is VMM memory, which guest 0's EPT leaves out, and the kernel owns it.
-  Messages after this go to serial and the screens only.
-**/
+// Guest 0's EPT leaves the ring out and the kernel owns it, so messages after
+// this go to serial and the screens only.
 VOID LogRingDetach(
     VOID
 )
@@ -112,10 +93,7 @@ VOID LogRingDetach(
     mLogData = NULL;
 }
 
-/**
-  Appends Length bytes of Text to the log ring. A no-op until LogAllocate()
-  succeeds and after LogRingDetach(). Calls no boot service.
-**/
+// A no-op before LogAllocate() and after LogRingDetach(). Calls no boot service.
 STATIC VOID LogRingWrite(
     IN CONST CHAR8  *Text,
     IN UINTN        Length
@@ -138,19 +116,9 @@ STATIC VOID LogRingWrite(
     mLog->Head = Head;
 }
 
-/**
-  Finds the text consoles on the displays.
-
-  gST->ConOut is the firmware's console splitter, which on OVMF also drives a
-  terminal on COM1; writing there would put every line on serial twice, once
-  from it and once from DEBUG(). EDK2's graphics console installs its text
-  output on the GOP handle it draws to, so take those, skipping the
-  splitter's own handle (gST->ConsoleOutHandle), which carries both
-  protocols too. Firmware with no such handle gets ConOut after all.
-
-  Runs once, on the first LogPrint(); the handle buffer it frees is the only
-  allocation.
-**/
+// ConOut may also drive a terminal on COM1, which would print each line on serial
+// twice. So take the text output on each GOP handle except the splitter's, and
+// ConOut only if there is none.
 STATIC VOID LogScreenFind(
     VOID
 )
@@ -184,9 +152,6 @@ STATIC VOID LogScreenFind(
     }
 }
 
-/**
-  Writes Chunk to every screen.
-**/
 STATIC VOID LogScreenFlush(
     IN CHAR16  *Chunk
 )
@@ -198,14 +163,8 @@ STATIC VOID LogScreenFlush(
     }
 }
 
-/**
-  Writes Text to the screens, widening it to CHAR16. A text console moves
-  down a row on LF but only returns to column 0 on CR, so each "\n" goes out
-  as "\r\n".
-
-  The console driver may allocate pool while it draws, which can split a
-  memory map entry; MEMORY_MAP_SLACK in Handoff.c leaves room for that.
-**/
+// A text console returns to column 0 only on CR, so "\n" goes out as "\r\n".
+// Drawing may allocate pool, which MEMORY_MAP_SLACK in Handoff.c leaves room for.
 STATIC VOID LogScreenWrite(
     IN CONST CHAR8  *Text
 )
@@ -243,13 +202,8 @@ STATIC VOID LogScreenWrite(
     }
 }
 
-/**
-  Formats one message into Buffer (LOG_MESSAGE_SIZE bytes): a "[hvboot] "
-  prefix, "ERROR: " or "WARNING: " for those levels (as the kernel's
-  messages do), then Format. Pure PrintLib work: no boot service, no I/O.
-
-  @return The message length, without the terminating NUL.
-**/
+// Adds "[hvboot] " and the level's prefix. Buffer holds LOG_MESSAGE_SIZE bytes.
+// Calls no boot service. Returns the length without the terminating NUL.
 STATIC UINTN LogFormat(
     OUT CHAR8        *Buffer,
     IN  UINTN        Level,
@@ -271,8 +225,8 @@ STATIC UINTN LogFormat(
     Length = AsciiSPrint (Buffer, LOG_MESSAGE_SIZE, "%a", Prefix);
     Length += AsciiVSPrint (Buffer + Length, LOG_MESSAGE_SIZE - Length, Format, Marker);
 
-    // A message cut short loses its "\n"; put one back so the next message
-    // still starts its own line.
+    // A message cut short loses its "\n". Put one back, so the next message
+    // starts its own line.
     if (Length == LOG_MESSAGE_SIZE - 1 && Buffer[Length - 1] != '\n') {
         Buffer[Length - 1] = '\n';
     }
@@ -280,24 +234,9 @@ STATIC UINTN LogFormat(
     return Length;
 }
 
-/**
-  Logs one message to every place hvboot's output can be read:
-
-    - the log ring, once LogAllocate() has succeeded and until
-      LogRingDetach();
-    - serial (COM1), through DEBUG(): DEBUG builds only, filtered by
-      PcdDebugPrintErrorLevel;
-    - the screens (LogScreenFind()).
-
-  The message is formatted once (LogFormat()), so all three get the same
-  text. Format takes PrintLib's ASCII specifiers (%a ASCII string, %s CHAR16
-  string, %r EFI_STATUS) and should end in "\n". Boot processor only: the
-  screens are EFI protocols, which an AP may not call (PI Vol. 2,
-  "EFI_MP_SERVICES_PROTOCOL.StartupAllAPs()").
-
-  @param[in] Level   DEBUG_ERROR, DEBUG_WARN or DEBUG_INFO.
-  @param[in] Format  PrintLib format string.
-**/
+// Logs to the ring, the screens, and serial (DEBUG builds). Boot processor only,
+// because an AP may not call the screens' EFI protocols.
+// PI Vol. 2, "EFI_MP_SERVICES_PROTOCOL.StartupAllAPs()"
 VOID EFIAPI LogPrint(
     IN UINTN        Level,
     IN CONST CHAR8  *Format,

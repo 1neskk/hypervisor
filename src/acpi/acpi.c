@@ -7,10 +7,8 @@ static acpi_tables_t tables;
 static acpi_platform_t platform;
 static bool platform_ready;
 
-// Every ACPI table sits in RAM the memory map lists, and the HHDM maps all of
-// it, so "mapping" a table is an address computation and nothing is ever
-// unmapped. The check turns a firmware pointer past the HHDM into an error
-// instead of a page fault.
+// The HHDM already maps every table, so this only computes an address. A bad
+// firmware pointer becomes an error here instead of a page fault.
 static const void *map_hhdm(void *ctx, uint64_t phys, uint64_t len) {
     if (!hhdm_covers(phys, len)) {
         return nullptr;
@@ -18,8 +16,7 @@ static const void *map_hhdm(void *ctx, uint64_t phys, uint64_t len) {
     return phys_to_virt(phys);
 }
 
-// Prints a fixed-size, unterminated name such as a signature or an OEM ID,
-// with anything unprintable as '?'.
+// Prints a fixed-size, unterminated name, with anything unprintable as '?'.
 static void put_name(const char *name, size_t len) {
     for (size_t i = 0; i < len; i++) {
         char c = name[i];
@@ -32,8 +29,8 @@ static void put_status(kstatus_t status) {
     puts("\n");
 }
 
-// Lists every table the root names and whether it checks out. Only the MADT
-// has to: a broken table the VMM never reads is reported, not fatal.
+// Only the MADT and FADT must check out. A broken table the VMM never reads is
+// reported, not fatal.
 static void report_tables(void) {
     puts("[acpi] RSDP revision ");
     putdec(tables.rsdp_revision);
@@ -168,7 +165,6 @@ static void report_madt(void) {
     report_count("other entries           ", info->other_count);
 }
 
-// A list of count entries of size bytes from the heap, or null for none.
 static kstatus_t alloc_list(heap_t *heap, uint64_t count, uint64_t size, void **out) {
     *out = nullptr;
     return count ? heap_alloc(heap, count * size, out) : KSTATUS_SUCCESS;
@@ -180,7 +176,6 @@ static void free_list(heap_t *heap, void *list) {
     }
 }
 
-// Prints a byte as two lowercase hex digits, as lspci prints PCI locations.
 static void put_hex2(uint8_t value) {
     putc("0123456789abcdef"[value >> 4]);
     putc("0123456789abcdef"[value & 0xF]);
@@ -191,8 +186,8 @@ typedef struct {
     const char *name;
 } flag_name_t;
 
-// The names of the bits of flags set in names, comma separated, or "none".
-// Bits with no name are left out; the caller prints the raw value beside.
+// Prints the names of the set bits, comma separated. Bits with no name are left
+// out, because the caller prints the raw value beside them.
 static void put_flags(uint32_t flags, const flag_name_t *names, size_t count) {
     bool any = false;
     for (size_t i = 0; i < count; i++) {
@@ -207,7 +202,6 @@ static void put_flags(uint32_t flags, const flag_name_t *names, size_t count) {
     }
 }
 
-// "I/O 0x...1804, 16 bits", or "none" when the register is absent.
 static void put_gas(const acpi_gas_t *gas) {
     if (gas->address == 0) {
         puts("none");
@@ -313,8 +307,8 @@ static void report_fadt(void) {
     puts("\n");
 }
 
-// Without an MCFG the VMM can't reach config space past 256 bytes. The PCI
-// config filter (M5) needs it; nothing before that does.
+// Without an MCFG the VMM can't reach config space past 256 bytes, which only
+// the PCI config filter (M5) needs.
 static kstatus_t read_mcfg(heap_t *heap) {
     const acpi_sdt_header_t *header;
     kstatus_t status = acpi_table_find(&tables, ACPI_SIG_MCFG, 0, &header);
@@ -370,9 +364,8 @@ static void report_mcfg(void) {
     }
 }
 
-// VT-d is what keeps each guest's devices from DMA into the VMM and the other
-// guest, so the design can't run without it; but nothing before M4 programs
-// it, so a missing DMAR only warns for now.
+// VT-d keeps guest devices from DMA into the VMM, so the design needs it, but
+// nothing programs it before M4. Until then a missing DMAR only warns.
 static kstatus_t read_dmar(heap_t *heap) {
     const acpi_sdt_header_t *header;
     kstatus_t status = acpi_table_find(&tables, ACPI_SIG_DMAR, 0, &header);
@@ -430,8 +423,8 @@ static const flag_name_t dmar_flag_names[] = {
     {DMAR_FLAG_DMA_CTRL_PLATFORM_OPT_IN, "platform DMA opt-in"},
 };
 
-// What a scope entry names: "PCI endpoint 00:02.0", "IOAPIC 2 f0:1f.0", or a
-// bridge two hops deep, "PCI sub-hierarchy 00:1c.0/00.0".
+// Prints "PCI endpoint 00:02.0", "IOAPIC 2 f0:1f.0", or for a two-hop path
+// "PCI sub-hierarchy 00:1c.0/00.0".
 static void report_scope(const dmar_scope_t *scope) {
     puts("[acpi]   ");
     switch (scope->type) {

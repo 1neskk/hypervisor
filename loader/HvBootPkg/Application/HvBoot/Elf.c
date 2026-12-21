@@ -17,10 +17,8 @@ STATIC CONST ELF64_PHDR *ElfPhdr(
     return (CONST ELF64_PHDR *)((CONST UINT8 *)Image + Ehdr->e_phoff + Index * Ehdr->e_phentsize);
 }
 
-/**
-  Checks that Image is an x86_64 ET_EXEC whose PT_LOAD segments all live in
-  the higher half and fit inside the file.
-**/
+// Accepts an x86_64 ET_EXEC whose PT_LOAD segments all live in the higher half
+// and fit inside the file.
 EFI_STATUS ElfValidate(
     IN CONST VOID  *Image,
     IN UINTN       Size
@@ -94,11 +92,8 @@ EFI_STATUS ElfValidate(
     return EFI_SUCCESS;
 }
 
-/**
-  Copies the PT_LOAD segments of a validated image into one physically
-  contiguous block (BootMemKernel in the kernel's memory map), zeroing
-  the .bss parts.
-**/
+// Copies the PT_LOAD segments of a validated image into one physically contiguous
+// block and zeroes the .bss parts.
 EFI_STATUS ElfLoad(
     IN  CONST VOID     *Image,
     IN  UINTN          Size,

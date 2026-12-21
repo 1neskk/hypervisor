@@ -2,9 +2,8 @@
 #include "mm/page.h"
 #include "mm/pagetable.h"
 
-// The fixed-range MSRs in address order. Byte k of the m-th one is fixed range
-// 8m + k. SDM Vol. 3A, "Fixed Range MTRRs", table "Address Mapping for
-// Fixed-Range MTRRs".
+// In address order: byte k of the m-th MSR is fixed range 8m + k.
+// SDM Vol. 3A, "Fixed Range MTRRs", "Address Mapping for Fixed-Range MTRRs"
 static const uint32_t fixed_msrs[] = {
     IA32_MTRR_FIX64K_00000,
     IA32_MTRR_FIX16K_80000,
@@ -22,7 +21,7 @@ _Static_assert(IA32_MTRR_FIX4K_C0000 + 7 == IA32_MTRR_FIX4K_F8000, "the 4 KiB fi
 _Static_assert(sizeof(fixed_msrs) / sizeof(fixed_msrs[0]) * MTRR_FIXED_PER_MSR == MTRR_FIXED_COUNT,
                "eleven MSRs of eight ranges each");
 
-// Where each block of fixed ranges starts in fixed[].
+// Indices into fixed[].
 #define FIRST_16K ((MTRR_FIXED_16K_BASE - MTRR_FIXED_64K_BASE) / MTRR_FIXED_64K_SIZE)
 #define FIRST_4K  (FIRST_16K + (MTRR_FIXED_4K_BASE - MTRR_FIXED_16K_BASE) / MTRR_FIXED_16K_SIZE)
 _Static_assert(FIRST_4K + (MTRR_FIXED_END - MTRR_FIXED_4K_BASE) / MTRR_FIXED_4K_SIZE == MTRR_FIXED_COUNT,
@@ -33,7 +32,7 @@ static bool valid_type(uint64_t type) {
            || type == MTRR_TYPE_WB;
 }
 
-// The fixed range holding phys, which is below MTRR_FIXED_END.
+// phys must be below MTRR_FIXED_END.
 static unsigned fixed_index(uint64_t phys) {
     if (phys < MTRR_FIXED_16K_BASE) {
         return (unsigned)((phys - MTRR_FIXED_64K_BASE) / MTRR_FIXED_64K_SIZE);
@@ -51,11 +50,8 @@ static uint64_t fixed_size(uint64_t phys) {
     return phys < MTRR_FIXED_4K_BASE ? MTRR_FIXED_16K_SIZE : MTRR_FIXED_4K_SIZE;
 }
 
-// One PHYSBASE and PHYSMASK pair. An address A matches when
-// (A & mask) == (base & mask), so the addresses that match vary only in the
-// bits the mask leaves clear. When those bits are all below the lowest mask
-// bit, the range is one block of 2^k bytes; a clear bit above a set one would
-// make it repeat, which the SDM discourages and this decoder refuses.
+// A matches when (A & mask) == (base & mask). A mask without gaps gives one
+// block of 2^k bytes. A gap would make it repeat, so this refuses it.
 static kstatus_t decode_variable(uint64_t base_msr, uint64_t mask_msr, uint32_t phys_bits, mtrr_variable_t *out) {
     *out = (mtrr_variable_t){0};
     if (!(mask_msr & IA32_MTRR_PHYSMASK_VALID)) {
@@ -92,9 +88,8 @@ kstatus_t mtrr_read(mtrr_state_t *state, msr_read_fn read_msr, uint32_t phys_bit
         return KSTATUS_NOT_SUPPORTED;
     }
 
-    // SDM Vol. 3A, "MTRR Initialization": a reset clears E and leaves every
-    // other MTRR bit undefined, so with E clear nothing else is read, and
-    // nothing else needs to be: all memory is UC.
+    // A reset clears E and leaves the other MTRR bits undefined. With E clear all
+    // memory is UC, so nothing else is read. SDM Vol. 3A, "MTRR Initialization"
     uint64_t def = read_msr(IA32_MTRR_DEF_TYPE);
     s.enabled = def & IA32_MTRR_DEF_TYPE_E;
     if (!s.enabled) {
@@ -138,7 +133,7 @@ uint8_t mtrr_type(const mtrr_state_t *state, uint64_t phys) {
         return state->fixed[fixed_index(phys)];
     }
 
-    // Every type is below 8, so one bit per type records which ones matched.
+    // One bit per type that matched. Every type is below 8.
     uint32_t seen = 0;
     uint8_t type = 0;
     for (uint32_t n = 0; n < state->variable_count; n++) {
@@ -157,8 +152,8 @@ uint8_t mtrr_type(const mtrr_state_t *state, uint64_t phys) {
     if (seen == ((1u << MTRR_TYPE_WT) | (1u << MTRR_TYPE_WB))) {
         return MTRR_TYPE_WT;
     }
-    // A UC match wins over anything. The SDM leaves every other mix undefined,
-    // and UC is the one type that cannot be wrong for a device.
+    // UC wins over anything. The SDM leaves other mixes undefined, and UC is the
+    // one type that can't be wrong for a device.
     return MTRR_TYPE_UC;
 }
 

@@ -5,7 +5,7 @@
 #include <stdint.h>
 #include "status.h"
 
-// Register state at exception entry, lowest address first.
+// Lowest address first, the reverse of the push order.
 typedef struct __attribute__((packed)) {
     uint64_t r15, r14, r13, r12, r11, r10, r9, r8;
     uint64_t rbp, rdi, rsi, rdx, rcx, rbx, rax;
@@ -24,7 +24,7 @@ _Static_assert(offsetof(exception_frame_t, vector)      == 15 * 8, "vector offse
 _Static_assert(offsetof(exception_frame_t, error_code)  == 16 * 8, "error code offset");
 _Static_assert(offsetof(exception_frame_t, rip)         == 17 * 8, "CPU frame offset");
 
-// Page-fault error code. CR2 holds the faulting linear address.
+// CR2 holds the faulting linear address.
 #define PF_ERR_PRESENT  (1u << 0)   // 1: protection violation; 0: page not present
 #define PF_ERR_WRITE    (1u << 1)   // 1: write; 0: read
 #define PF_ERR_USER     (1u << 2)   // 1: user-mode access; 0: supervisor
@@ -40,15 +40,12 @@ _Static_assert(offsetof(exception_frame_t, rip)         == 17 * 8, "CPU frame of
 #define SEL_ERR_TI          (1u << 2)   // index is in the LDT (only when IDT is clear)
 #define SEL_ERR_INDEX_MASK  0xFFF8u     // descriptor index, already shifted left by 3
 
-// Builds the IDT and loads it with LIDT.
 kstatus_t exception_init(uint16_t code_selector);
 
-// Loads the IDT exception_init() built on this CPU. Every CPU shares the one
-// table: its gates name the same code selector in every per-CPU GDT, and their
-// IST slots index into whichever TSS the CPU has loaded.
+// Every CPU shares one table: its gates use the same code selector in every GDT,
+// and their IST slots index into whichever TSS the CPU has loaded.
 void exception_load(void);
 
-// Called by exception_entry.asm with the interrupted state.
 void exception_dispatch(exception_frame_t *frame);
 
 #endif // ARCH_EXCEPTION_H

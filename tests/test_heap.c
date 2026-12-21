@@ -6,9 +6,8 @@
 
 #define REGION_PAGES 16
 
-// The region under test is real memory, page aligned like the VMM pool the
-// kernel hands the heap, and filled with a pattern so a heap that assumed
-// zeroed memory, or wrote past what it was given, shows up.
+// Real memory, page aligned as in the kernel, and filled with a pattern so a heap
+// that assumes zeroed memory or writes past its region shows up.
 static uint8_t *region;
 static heap_t heap;
 static uint64_t region_bytes;
@@ -27,9 +26,8 @@ static void heap_teardown(void) {
     region = nullptr;
 }
 
-// Walks the block list and checks that it still describes the region: every
-// block inside it, sizes consistent, links symmetric, no block overlapping the
-// next one. Returns the number of blocks. A lost link or a bad merge fails here.
+// Checks that the block list still describes the region: sizes consistent, links
+// symmetric, nothing overlapping. Returns the number of blocks.
 static int check_blocks(const char *what) {
     const uint8_t *end = region + region_bytes;
     int blocks = 0;
@@ -49,9 +47,8 @@ static int check_blocks(const char *what) {
             CHECK((const uint8_t *)block->next >= address + HEAP_HEADER_SIZE + block->size);
             CHECK_EQ(block->next->prev, block);
         }
-        // A free block in front of a free block would be one hole the allocator
-        // should already have merged, so two free blocks may never be neighbours.
-        // A free block behind a used one is normal: that is what a split leaves.
+        // Two free blocks may never be neighbours: the allocator should have
+        // merged them. A free block behind a used one is what a split leaves.
         CHECK(prev == nullptr || (prev->flags & HEAP_BLOCK_FREE) == 0
               || (block->flags & HEAP_BLOCK_FREE) == 0);
 
@@ -106,8 +103,6 @@ static void test_alloc_free(void) {
     void *c = xalloc(1000);
     CHECK((uintptr_t)b - (uintptr_t)a >= HEAP_HEADER_SIZE + HEAP_ALIGN);
 
-    // The payloads are all ours to write, and writing them leaves the others
-    // and the headers alone.
     memset(a, 0x11, HEAP_ALIGN);
     memset(b, 0x22, HEAP_ALIGN);
     memset(c, 0x33, 1000);
@@ -153,9 +148,8 @@ static void test_refuses(void) {
     heap_teardown();
 }
 
-// A pointer into the middle of a payload is not a payload, however much the
-// 32 bytes in front of it look like a header. Freeing one has to be refused
-// and leave everything as it was.
+// A pointer into the middle of a payload must be refused, however much the 32
+// bytes in front of it look like a header.
 static void test_refuses_interior_pointers(void) {
     heap_setup(REGION_PAGES);
     uint8_t *a = xalloc(128);
@@ -200,8 +194,7 @@ static void test_refuses_interior_pointers(void) {
 static void test_exhaustion(void) {
     heap_setup(2);
 
-    // Take everything there is, one 16-byte payload at a time, until the heap
-    // says no; then give it all back.
+    // Take everything, one 16-byte payload at a time, then give it all back.
     uint64_t live = 0;
     void *ptrs[4096];
     for (uint64_t i = 0; i < 4096; i++) {
@@ -253,9 +246,8 @@ static void test_reuses_the_hole(void) {
 static void test_no_overlaps(void) {
     heap_setup(REGION_PAGES);
 
-    // Sizes in and out at random. Every live payload keeps its own bytes, so a
-    // block list that lost a link, or a split that cut into a neighbour, fails
-    // here instead of corrupting the test process.
+    // Every live payload keeps its own bytes, so a lost link, or a split that cut
+    // into a neighbour, fails here instead of corrupting the test process.
     enum { LIVE = 32 };
     void *live[LIVE];
     uint64_t size[LIVE];

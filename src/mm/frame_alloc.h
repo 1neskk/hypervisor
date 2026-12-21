@@ -5,7 +5,6 @@
 #include "mm/page.h"
 #include "status.h"
 
-// Physical frame allocator over one contiguous pool.
 
 typedef struct {
     uint64_t base_phys;         // physical address of frame 0

@@ -5,10 +5,8 @@
 #include "mm/pagetable.h"
 #include "test.h"
 
-// A page table under test lives in one malloc'd arena, described as fake
-// physical addresses so the code sees the same shapes it sees in the kernel:
-// page-aligned, addressable, and reachable through to_virt() before anything
-// maps it.
+// Tables live in one malloc'd arena, described as fake physical addresses that
+// only to_virt() can reach, as in the kernel.
 #define ARENA_BASE 0x100000ull // physical, page aligned
 #define ARENA_PAGES 64
 
@@ -68,8 +66,8 @@ static pagetable_t new_table(void) {
     return new_table_with(PAGE_SIZE_1G);
 }
 
-// Fake physical addresses for the mapped range: below the 2^52 limit and not
-// colliding with the arena, so a wrong translate() cannot pass by accident.
+// Below the 2^52 limit and outside the arena, so a wrong translate() can't pass by
+// accident.
 #define MAP_PHYS 0x40000000ull
 
 static uint64_t *level_table(const pagetable_t *pt, int level, uint64_t virt) {
@@ -104,14 +102,12 @@ static void test_new(void) {
     CHECK_EQ(pt.format, paging);
     CHECK_EQ(pt.max_page_size, PAGE_SIZE_1G);
 
-    // pagetable_new() zeroes the page it got, even though the arena hands out
-    // dirty memory.
+    // The arena hands out dirty memory.
     for (unsigned i = 0; i < PT_ENTRIES; i++) {
         CHECK_EQ(((uint64_t *)pt.root)[i], 0);
     }
 
-    // A 1 GiB mapping leaves a leaf in the PDPT, so only the entries it did not
-    // touch are still zero.
+    // The leaf is in the PDPT, so only the entries it didn't touch are still zero.
     CHECK_EQ(pagetable_map(&pt, PAGE_SIZE_1G, MAP_PHYS, PAGE_SIZE_1G, 0), KSTATUS_SUCCESS);
     uint64_t *pdpt = (uint64_t *)test_to_virt(((uint64_t *)pt.root)[pt_index(PAGE_SIZE_1G, PT_LEVEL_PML4)]
                                               & PTE_ADDR_MASK);
@@ -194,8 +190,7 @@ static void test_map_mixed_sizes(void) {
     arena_reset();
     pagetable_t pt = new_table();
 
-    // 1 GiB + 2 MiB + 4 KiB + 8 KiB, all aligned: the largest page that fits
-    // at each step.
+    // 1 GiB + 2 MiB + 4 KiB + 8 KiB: the largest page that fits at each step.
     uint64_t virt = 2 * PAGE_SIZE_1G;
     uint64_t size_1g = PAGE_SIZE_1G + PAGE_SIZE_2M + 3 * PAGE_SIZE;
     CHECK_EQ(pagetable_map(&pt, virt, MAP_PHYS, size_1g, 0), KSTATUS_SUCCESS);
@@ -218,9 +213,8 @@ static void test_map_mixed_sizes(void) {
     arena_finish();
 }
 
-// A tree for a CPU without 1 GiB pages never sets PS in a PDPTE, where it is a
-// reserved bit on such a CPU: a 1 GiB range lands as 2 MiB pages under a page
-// directory instead.
+// PS in a PDPTE is reserved on a CPU without 1 GiB pages, so a 1 GiB range lands
+// as 2 MiB pages under a page directory.
 static void test_max_page_size(void) {
     arena_reset();
     pagetable_t pt = new_table_with(PAGE_SIZE_2M);
@@ -260,10 +254,8 @@ static void test_map_refuses(void) {
     arena_reset();
     pagetable_t pt = new_table();
 
-    // An empty range, an unaligned address or size, a physical range that
-    // reaches past the 52-bit address field, a non-canonical virtual address,
-    // the two flags the tree sets itself and the one it does not offer, and
-    // sizes that wrap around.
+    // Empty, unaligned, past the 52-bit address field, non-canonical, flags the
+    // tree sets itself or doesn't offer, and sizes that wrap.
     CHECK_EQ(pagetable_map(&pt, 0x1000, MAP_PHYS, 0, 0), KSTATUS_INVALID_ARGUMENT);
     CHECK_EQ(pagetable_map(&pt, 0x800, MAP_PHYS, PAGE_SIZE, 0), KSTATUS_INVALID_ARGUMENT);
     CHECK_EQ(pagetable_map(&pt, 0x1000, MAP_PHYS + 0x800, PAGE_SIZE, 0), KSTATUS_INVALID_ARGUMENT);
@@ -286,9 +278,8 @@ static void test_map_refuses(void) {
     arena_finish();
 }
 
-// A range that runs off the top of the low half would carry its table indices
-// on into the high half: two pages from 0x00007FFFFFFFF000 would "continue" at
-// 0xFFFF800000000000, past 2^64 - 2^48 non-canonical addresses.
+// Two pages from 0x00007FFFFFFFF000 would "continue" at 0xFFFF800000000000, past
+// 2^64 - 2^48 non-canonical addresses.
 static void test_range_stays_in_one_half(void) {
     arena_reset();
     pagetable_t pt = new_table();
@@ -298,8 +289,7 @@ static void test_range_stays_in_one_half(void) {
     CHECK_EQ(pagetable_translate(&pt, 0x00007FFFFFFFF000ull, &phys, &size), KSTATUS_NOT_FOUND);
     CHECK_EQ(pagetable_translate(&pt, 0xFFFF800000000000ull, &phys, &size), KSTATUS_NOT_FOUND);
 
-    // The last page of each half is fine on its own, the top of the address
-    // space included.
+    // The last page of each half is fine on its own.
     CHECK_EQ(pagetable_map(&pt, 0x00007FFFFFFFF000ull, MAP_PHYS, PAGE_SIZE, 0), KSTATUS_SUCCESS);
     CHECK_EQ(pagetable_map(&pt, 0xFFFFFFFFFFFFF000ull, MAP_PHYS + PAGE_SIZE, PAGE_SIZE, 0), KSTATUS_SUCCESS);
     CHECK_EQ(pagetable_translate(&pt, UINT64_MAX, &phys, &size), KSTATUS_SUCCESS);
@@ -337,9 +327,8 @@ static void test_map_all_or_nothing(void) {
              KSTATUS_ALREADY_EXISTS);
     CHECK_EQ(pagetable_translate(&pt, 2 * PAGE_SIZE_2M - PAGE_SIZE, &phys, &size), KSTATUS_NOT_FOUND);
 
-    // Running out of tables halfway takes back what the call had mapped. The
-    // range straddles a 2 MiB boundary, so it needs a page directory and two
-    // page tables, and the second page table cannot be had.
+    // The range straddles a 2 MiB boundary, so it needs a page directory and two
+    // page tables. The second page table can't be had, so map() undoes the rest.
     uint64_t virt = PAGE_SIZE_1G + PAGE_SIZE_2M - PAGE_SIZE;
     arena.limit = arena.handed_out + 2;
     CHECK_EQ(pagetable_map(&pt, virt, MAP_PHYS, 2 * PAGE_SIZE, 0), KSTATUS_OUT_OF_MEMORY);
@@ -357,9 +346,8 @@ static void test_map_all_or_nothing(void) {
     arena_finish();
 }
 
-// unmap() leaves tables behind. A later map() of a larger range over them must
-// not mistake an empty table for a mapping: it fills that part of the range
-// with smaller pages inside the table instead.
+// unmap() leaves tables behind. A later map() of a larger range must not mistake
+// an empty table for a mapping, and fills it with smaller pages instead.
 static void test_map_over_left_tables(void) {
     arena_reset();
     pagetable_t pt = new_table();
@@ -399,8 +387,7 @@ static void test_unmap(void) {
     pagetable_t pt = new_table();
     uint64_t phys, size;
 
-    // Nothing there: refused, and without building tables on the way to find
-    // that out.
+    // Refused, without building tables to find that out.
     CHECK_EQ(pagetable_unmap(&pt, 0x1000, PAGE_SIZE), KSTATUS_NOT_FOUND);
     CHECK_EQ(pagetable_unmap(&pt, PAGE_SIZE_1G, PAGE_SIZE_1G), KSTATUS_NOT_FOUND);
     CHECK_EQ(arena.handed_out, 1);
@@ -411,14 +398,12 @@ static void test_unmap(void) {
     CHECK_EQ(pagetable_translate(&pt, 0x2000, &phys, &size), KSTATUS_NOT_FOUND);
     CHECK_EQ(pagetable_translate(&pt, 0x3000, &phys, &size), KSTATUS_SUCCESS);
 
-    // A range with a hole in it is refused as a whole: the pages on either side
-    // of the hole stay mapped.
+    // A range with a hole is refused as a whole: the pages on either side stay.
     CHECK_EQ(pagetable_unmap(&pt, 0x1000, 3 * PAGE_SIZE), KSTATUS_NOT_FOUND);
     CHECK_EQ(pagetable_translate(&pt, 0x1000, &phys, &size), KSTATUS_SUCCESS);
     CHECK_EQ(pagetable_translate(&pt, 0x3000, &phys, &size), KSTATUS_SUCCESS);
 
-    // The tables stay: remapping the hole reuses them instead of allocating new
-    // ones, and so does unmapping the whole range.
+    // The tables stay, so remapping the hole allocates nothing.
     uint64_t before = arena.handed_out;
     CHECK_EQ(pagetable_map(&pt, 0x2000, MAP_PHYS + PAGE_SIZE, PAGE_SIZE, 0), KSTATUS_SUCCESS);
     CHECK_EQ(pagetable_unmap(&pt, 0x1000, 3 * PAGE_SIZE), KSTATUS_SUCCESS);
@@ -435,8 +420,7 @@ static void test_unmap(void) {
     CHECK_EQ(pagetable_unmap(&pt, PAGE_SIZE_1G, PAGE_SIZE_1G), KSTATUS_SUCCESS);
     CHECK_EQ(pagetable_translate(&pt, PAGE_SIZE_1G, &phys, &size), KSTATUS_NOT_FOUND);
 
-    // ...and refused when the range would have to split one. Nothing changes,
-    // the 4 KiB page next to the large one included.
+    // ...and refused when the range would have to split one. Nothing changes.
     uint64_t large = 2 * PAGE_SIZE_2M;
     CHECK_EQ(pagetable_map(&pt, large - PAGE_SIZE, MAP_PHYS, PAGE_SIZE, 0), KSTATUS_SUCCESS);
     CHECK_EQ(pagetable_map(&pt, large, MAP_PHYS + PAGE_SIZE_2M, PAGE_SIZE_2M, 0), KSTATUS_SUCCESS);
@@ -485,8 +469,8 @@ static void test_translate_refuses(void) {
     arena_finish();
 }
 
-// The kernel reaches memory through the HHDM and runs above 2^47, so the tree
-// has to take addresses from the top half of the space, not just the low one.
+// The kernel runs in the top half of the address space, so the tree has to take
+// addresses from there too.
 #define HHDM_OFFSET 0xFFFF800000000000ull
 #define KERNEL_VIRT 0xFFFFFFFF80000000ull
 
@@ -505,8 +489,8 @@ static void test_map_high_half(void) {
     CHECK_EQ(phys, 3 * PAGE_SIZE_1G + 0x800);
     CHECK_EQ(size, PAGE_SIZE_1G);
 
-    // The kernel image: the virtual address is 2 MiB aligned, but the physical
-    // one is not, so the range lands as 4 KiB pages.
+    // The virtual address is 2 MiB aligned but the physical one isn't, so the
+    // range lands as 4 KiB pages.
     CHECK_EQ(pagetable_map(&pt, KERNEL_VIRT, MAP_PHYS + 0x2000, 3 * PAGE_SIZE, PTE_WRITE),
              KSTATUS_SUCCESS);
     CHECK_EQ(pagetable_translate(&pt, KERNEL_VIRT + 2 * PAGE_SIZE, &phys, &size), KSTATUS_SUCCESS);
@@ -525,9 +509,8 @@ static void test_map_high_half(void) {
     arena_finish();
 }
 
-// EPT: an entry is present when any of R, W and X is set, table entries carry
-// those three bits and nothing else, and a leaf carries exactly what the
-// caller passed, plus PS for a large page.
+// Table entries carry R, W and X and nothing else, and a leaf carries exactly what
+// the caller passed, plus PS for a large page.
 #define EPT_WB  ((uint64_t)MTRR_TYPE_WB << EPTE_MEM_TYPE_SHIFT)
 #define EPT_UC  ((uint64_t)MTRR_TYPE_UC << EPTE_MEM_TYPE_SHIFT)
 
@@ -564,8 +547,8 @@ static void test_ept_map_translate_unmap(void) {
     CHECK_EQ(phys, MAP_PHYS + PAGE_SIZE_1G + PAGE_SIZE);
     CHECK_EQ(size, PAGE_SIZE_2M);
 
-    // An execute-only leaf has neither R nor P (bit 0) and is still present:
-    // translate finds it, a second map over it is refused, unmap takes it.
+    // An execute-only leaf has neither R nor bit 0 (P in paging), and is still
+    // present.
     CHECK_EQ(pagetable_map(&pt, 0x3000, MAP_PHYS + 0x3000, PAGE_SIZE, EPTE_EXEC), KSTATUS_SUCCESS);
     CHECK_EQ(pagetable_translate(&pt, 0x3000, &phys, &size), KSTATUS_SUCCESS);
     CHECK_EQ(phys, MAP_PHYS + 0x3000);
@@ -590,21 +573,19 @@ static void test_ept_map_refuses(void) {
     pagetable_t pt = new_tree(&pt_format_ept, PAGE_SIZE_1G);
     uint64_t phys, size;
 
-    // A leaf with none of R, W and X would read as unmapped, whatever else it
-    // carries.
+    // A leaf with none of R, W and X would read as unmapped.
     CHECK_EQ(pagetable_map(&pt, 0x1000, MAP_PHYS, PAGE_SIZE, 0), KSTATUS_INVALID_ARGUMENT);
     CHECK_EQ(pagetable_map(&pt, 0x1000, MAP_PHYS, PAGE_SIZE, EPT_WB), KSTATUS_INVALID_ARGUMENT);
     CHECK_EQ(pagetable_map(&pt, 0x1000, MAP_PHYS, PAGE_SIZE, EPT_WB | EPTE_IGNORE_PAT), KSTATUS_INVALID_ARGUMENT);
 
-    // Bits outside R, W, X, the memory type and IPAT: PS, which the tree sets
-    // itself, and two bits the paging format has a use for (G, XD).
+    // PS, which the tree sets itself, and G and XD, which only paging has.
     CHECK_EQ(pagetable_map(&pt, 0x1000, MAP_PHYS, PAGE_SIZE, EPTE_RWX | PTE_HUGE), KSTATUS_INVALID_ARGUMENT);
     CHECK_EQ(pagetable_map(&pt, 0x1000, MAP_PHYS, PAGE_SIZE, EPTE_RWX | PTE_GLOBAL), KSTATUS_INVALID_ARGUMENT);
     CHECK_EQ(pagetable_map(&pt, 0x1000, MAP_PHYS, PAGE_SIZE, EPTE_RWX | PTE_NOEXEC), KSTATUS_INVALID_ARGUMENT);
     CHECK_EQ(arena.handed_out, 1); // refused before any table was built
     CHECK_EQ(pagetable_translate(&pt, 0x1000, &phys, &size), KSTATUS_NOT_FOUND);
 
-    // The paging format takes none of the EPT-only bits: IPAT is bit 6, D in
+    // The paging format takes none of the EPT-only bits. IPAT is bit 6, D in
     // a paging entry.
     arena_finish();
     arena_reset();

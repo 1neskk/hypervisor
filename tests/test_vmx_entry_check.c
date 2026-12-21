@@ -12,8 +12,7 @@
 
 #define ARRAY_LEN(a) (sizeof(a) / sizeof((a)[0]))
 
-// The SDM Vol. 3C sections a problem names, to check which group of checks
-// caught it.
+// SDM Vol. 3C section titles, to check which group of checks caught a problem.
 static const char SEC_EXEC[]         = "VM-Execution Control Fields";
 static const char SEC_EXIT[]         = "VM-Exit Control Fields";
 static const char SEC_ENTRY[]        = "VM-Entry Control Fields";
@@ -66,8 +65,7 @@ static const fake_msr_t target_msrs[] = {
     {IA32_VMX_VMFUNC,              0x0000000000000001},
 };
 
-// KVM's nested VMX on the same host (tests/test_vmx_caps.c): what a QEMU boot
-// with `-accel kvm -cpu host` sees.
+// KVM's nested VMX on the same host, from tests/test_vmx_caps.c.
 static const fake_msr_t nested_kvm_msrs[] = {
     {IA32_VMX_BASIC,               0x01D8100011E57ED0},
     {IA32_VMX_TRUE_PINBASED_CTLS,  0x000000FF00000016},
@@ -96,10 +94,8 @@ static vmx_caps_t caps_from(const fake_msr_t *msrs, size_t count) {
 
 // ---- A fake VMCS ----
 
-// The fields the test wrote. VMREAD of any other fails the test, as VMREAD of
-// a field the CPU doesn't support fails on hardware, so the checker must read
-// only what the controls say exists, and the states below must write every
-// field the checker reads.
+// VMREAD of a field no test wrote fails, as an unsupported field does on hardware.
+// So the checker must read only the fields that the controls say exist.
 typedef struct {
     uint32_t field;
     uint64_t value;
@@ -299,8 +295,8 @@ static void write_guest_common(void) {
     vmcs_write(VMCS_LINK_POINTER, VMCS_LINK_POINTER_NONE);
 }
 
-// Guest state A, the boot-time takeover: UEFI firmware in 64-bit mode, ring 0,
-// with no TSS of its own.
+// The boot-time takeover: UEFI firmware in 64-bit mode, ring 0, with no TSS of its
+// own.
 static void write_guest_a(void) {
     write_guest_common();
     vmcs_write(VMCS_GUEST_CR0, 0x80010033); // PG, WP, NE, ET, MP, PE
@@ -323,7 +319,7 @@ static void write_guest_a(void) {
     vmcs_write(VMCS_GUEST_EFER, IA32_EFER_LME | IA32_EFER_LMA);
 }
 
-// Guest state B, an AP after an emulated INIT, parked for its SIPI.
+// An AP after an emulated INIT, parked for its SIPI.
 static void write_guest_b(void) {
     write_guest_common();
     vmcs_write(VMCS_GUEST_CR0, 0x60000030); // CD, NW, NE, ET
@@ -347,7 +343,7 @@ static void write_guest_b(void) {
     vmcs_write(VMCS_GUEST_ACTIVITY, VMX_ACTIVITY_WAIT_FOR_SIPI);
 }
 
-// Guest state C, the same AP after SIPI vector 0x9F.
+// The same AP after SIPI vector 0x9F.
 static void write_guest_c(void) {
     write_guest_b();
     write_seg(&seg_cs, 0x9F00, 0x9F000, 0xFFFF, 0x9B);
@@ -368,8 +364,8 @@ static void build(const vmx_caps_t *caps, guest_t guest) {
     }
 }
 
-// Guest A moved to 32-bit protected mode with PAE paging, so VM entry checks
-// the PDPTEs in the VMCS.
+// 32-bit protected mode with PAE paging, so VM entry checks the PDPTEs in the
+// VMCS.
 static void build_pae_guest(const vmx_caps_t *caps) {
     build(caps, GUEST_A);
     vmcs_clear_bits(VMCS_ENTRY_CONTROLS, VMX_ENTRY_IA32E_MODE_GUEST);
@@ -494,9 +490,8 @@ static void test_allowed_edges(void) {
     vmcs_write(VMCS_GUEST_DS_LIMIT, 0xFFFFF);
     EXPECT_FAIL(&target, SEC_GUEST_SEG, VMCS_GUEST_DS_LIMIT);
 
-    // Injection the SDM allows: #GP with its error code, an external
-    // interrupt with IF set, and on this CPU (IA32_VMX_BASIC bit 56) #UD with
-    // an error code.
+    // #GP with its error code, an external interrupt with IF set, and #UD with an
+    // error code, which this CPU allows (IA32_VMX_BASIC bit 56).
     uint32_t gp = VMX_INTR_INFO_VALID | VMX_INTR_INFO_ERROR_CODE | VMX_INTR_TYPE_HW_EXCEPTION << VMX_INTR_INFO_TYPE_SHIFT | 13;
     build(&target, GUEST_A);
     vmcs_write(VMCS_ENTRY_INTR_INFO, gp);
@@ -571,8 +566,8 @@ static void test_execution_controls(void) {
     vmcs_write(VMCS_VPID, 0);
     EXPECT_FAIL(&target, SEC_EXEC, VMCS_VPID);
 
-    // EPTP: a three-level walk, a five-level walk the target lacks, memory
-    // type WC, reserved bit 7, and an address past MAXPHYADDR.
+    // A three-level walk, a five-level walk the target lacks, memory type WC,
+    // reserved bit 7, and an address past MAXPHYADDR.
     static const uint64_t bad_eptps[] = {
         EPT_PML4_PHYS | VMX_EPTP_MEM_TYPE_WB | (2ull << VMX_EPTP_WALK_LENGTH_SHIFT),
         EPT_PML4_PHYS | VMX_EPTP_MEM_TYPE_WB | (4ull << VMX_EPTP_WALK_LENGTH_SHIFT),
@@ -638,9 +633,8 @@ static void test_exit_and_entry_controls(void) {
     vmcs_set_bits(VMCS_ENTRY_CONTROLS, VMX_ENTRY_TO_SMM);
     EXPECT_FAIL(&target, SEC_ENTRY, VMCS_ENTRY_CONTROLS);
 
-    // Event injection: reserved type 1, an NMI with vector 3, an error code
-    // into real mode, a 16-byte software interrupt, an error code wider than
-    // 16 bits, and reserved bit 12.
+    // Reserved type 1, an NMI with vector 3, an error code into real mode, a
+    // 16-byte software interrupt, an error code over 16 bits, reserved bit 12.
     uint32_t hw = VMX_INTR_INFO_VALID | VMX_INTR_TYPE_HW_EXCEPTION << VMX_INTR_INFO_TYPE_SHIFT;
     build(&target, GUEST_A);
     vmcs_write(VMCS_ENTRY_INTR_INFO, VMX_INTR_INFO_VALID | VMX_INTR_TYPE_RESERVED << VMX_INTR_INFO_TYPE_SHIFT);
@@ -663,8 +657,7 @@ static void test_exit_and_entry_controls(void) {
     vmcs_write(VMCS_ENTRY_INTR_INFO, hw | (1u << 12) | 6);
     EXPECT_FAIL(&target, SEC_ENTRY, VMCS_ENTRY_INTR_INFO);
 
-    // A CPU that checks error codes against the vector (IA32_VMX_BASIC bit 56
-    // clear) rejects #UD with one.
+    // A CPU with IA32_VMX_BASIC bit 56 clear rejects #UD with an error code.
     vmx_caps_t strict = target;
     strict.basic &= ~VMX_BASIC_NO_ERROR_CODE_CHECK;
     build(&strict, GUEST_A);
@@ -704,8 +697,7 @@ static void test_host_state(void) {
     vmcs_write(VMCS_HOST_GS_BASE, 0xFFFF7FFF80011000);
     EXPECT_FAIL(&target, SEC_HOST_SEG, VMCS_HOST_GS_BASE);
 
-    // A 32-bit host, though the VMM runs in IA-32e mode ("load IA32_EFER"
-    // off too, so the EFER rule doesn't fire first).
+    // "load IA32_EFER" is off too, so the EFER rule doesn't fire first.
     build(&target, GUEST_A);
     vmcs_clear_bits(VMCS_EXIT_CONTROLS, VMX_EXIT_HOST_ADDRESS_SPACE_SIZE | VMX_EXIT_LOAD_EFER);
     EXPECT_FAIL(&target, SEC_HOST_SIZE, VMCS_EXIT_CONTROLS);

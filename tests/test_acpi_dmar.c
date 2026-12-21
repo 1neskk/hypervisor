@@ -5,9 +5,8 @@
 #include "acpi/dmar.h"
 #include "test.h"
 
-// DMARs are built here one structure at a time, each scope entry growing the
-// structure it follows. dmar_parse() trusts the checksum acpi_table_find()
-// already checked, so these tables don't set one.
+// Tables are built here one structure at a time, with no checksum, because
+// acpi_table_find() checks it before dmar_parse() runs.
 static uint8_t table[2048] __attribute__((aligned(8)));
 static size_t table_len;
 static size_t current; // offset of the structure scope entries are added to
@@ -88,12 +87,8 @@ static kstatus_t count_only(const acpi_dmar_t *dmar) {
     return dmar_parse(dmar, &info, nullptr, 0, nullptr, 0, nullptr, 0);
 }
 
-// The target's DMAR, dumped from /sys/firmware/acpi/tables/DMAR on its Arch
-// install: revision 1, OEM "INTEL " / "EDK2    ", 136 bytes. It reports a
-// 39-bit host address width and sets INTR_REMAP and DMA_CTRL_PLATFORM_OPT_IN,
-// with X2APIC_OPT_OUT clear. Two units follow: one at 0xFED90000 for the iGPU
-// (00:02.0), and one at 0xFED91000 with INCLUDE_PCI_ALL whose scope names
-// IOAPIC 2 (00:1e.7) and HPET 0 (00:1e.6). Last comes an RMRR,
+// Dumped from /sys/firmware/acpi/tables/DMAR on the target. Units: 0xFED90000 for
+// the iGPU, and 0xFED91000 with INCLUDE_PCI_ALL, IOAPIC 2 and HPET 0. One RMRR,
 // 0x7C000000-0x807FFFFF, for the iGPU.
 static const uint8_t target_dmar[] = {
 #embed "fixtures/target-dmar.bin"
@@ -110,8 +105,8 @@ static const uint8_t target_dmar[] = {
 #define TARGET_IOAPIC_FUNCTION 7
 #define TARGET_HPET_FUNCTION   6
 
-// The IOAPIC scope the synthetic tables use: F0:1F.0, not the target's
-// 00:1e.7. Its start bus is nonzero, so a parser that drops start_bus shows.
+// Not the target's 00:1e.7, whose start bus is 0: a nonzero one catches a parser
+// that drops start_bus.
 #define IOAPIC_BUS 0xF0
 #define LPC_DEVICE 0x1F
 
@@ -167,7 +162,6 @@ static void test_target(void) {
     check_scope(&scopes[2], DMAR_SCOPE_HPET, 0, 0x00, TARGET_PCH_DEVICE, TARGET_HPET_FUNCTION);
     check_scope(&scopes[3], DMAR_SCOPE_PCI_ENDPOINT, 0, 0x00, TARGET_GFX_DEVICE, 0);
 
-    // Counting alone gives the same answer.
     dmar_info_t counted;
     CHECK_EQ(dmar_parse(dmar, &counted, nullptr, 0, nullptr, 0, nullptr, 0), KSTATUS_SUCCESS);
     CHECK_EQ(counted.host_addr_width, info.host_addr_width);
@@ -178,9 +172,8 @@ static void test_target(void) {
     CHECK_EQ(counted.other_count, info.other_count);
 }
 
-// An array that is too small is filled up to its capacity, the counts still
-// come back, and the call fails. The heap copies let ASan catch any write past
-// the end.
+// A short array is filled up to its capacity, the counts still come back, and the
+// call fails. The heap copies let ASan catch a write past the end.
 static void test_capacity(void) {
     const acpi_dmar_t *dmar = (const acpi_dmar_t *)target_dmar;
     dmar_info_t info;
@@ -210,10 +203,8 @@ static void test_capacity(void) {
     CHECK_EQ(dmar_parse(dmar, &info, nullptr, 0, nullptr, 0, nullptr, 1), KSTATUS_INVALID_ARGUMENT);
 }
 
-// The types this parser doesn't keep are skipped by length and counted, and
-// their scope entries are not kept. A 5-byte reserved type and a 20-byte RHSA
-// come first, so every multi-byte field after them is misaligned: UBSan would
-// flag the reads if the structures weren't packed.
+// The 5-byte reserved type and 20-byte RHSA misalign every multi-byte field after
+// them, so UBSan flags the reads if the structures aren't packed.
 static void test_skipped_types_and_misaligned(void) {
     begin(TARGET_HAW_FIELD, DMAR_FLAG_INTR_REMAP);
     add_raw(0x7F, 5);
@@ -253,8 +244,8 @@ static void test_skipped_types_and_misaligned(void) {
     check_scope(&scopes[1], DMAR_SCOPE_PCI_ENDPOINT, 0, 0x00, 0x14, 0);
 }
 
-// Paths of several hops are kept whole, up to DMAR_SCOPE_MAX_HOPS; deeper
-// ones are not supported. Unknown scope types are kept as they are.
+// Paths up to DMAR_SCOPE_MAX_HOPS are kept whole, and deeper ones are not
+// supported. Unknown scope types are kept as they are.
 static void test_scope_paths(void) {
     begin(TARGET_HAW_FIELD, 0);
     add_drhd(0, 0, 0, 0xFED90000ull);
@@ -334,8 +325,8 @@ static void test_host_address_width(void) {
     CHECK_EQ(count_only(end()), KSTATUS_MALFORMED);
 }
 
-// A table with one valid unit, so each case below differs from a valid table
-// only in what it adds.
+// One valid unit, so each case below differs from a valid table only in what it
+// adds.
 static void begin_with_unit(void) {
     begin(TARGET_HAW_FIELD, DMAR_FLAG_INTR_REMAP);
     add_drhd(DMAR_DRHD_INCLUDE_PCI_ALL, 0, 0, TARGET_OTHER_UNIT);

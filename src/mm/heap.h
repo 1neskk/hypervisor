@@ -6,20 +6,10 @@
 #include "mm/page.h"
 #include "status.h"
 
-// The VMM heap: a first-fit block allocator over one contiguous region of
-// physical memory the frame allocator handed out.
-//
-// Blocks are header, payload, in that order, and every block starts on a
-// 16-byte boundary, so every allocation is 16-byte aligned - enough for
-// max_align_t and for the two-word atomic accesses the VMM will need later.
-// Larger alignments can be added when something asks for one.
-//
-// Not reentrant and not locked: interrupts stay off and there is one thread
-// until M2 brings per-CPU state.
+// A first-fit allocator over one contiguous region. Blocks are a header, then
+// the payload, and start 16-byte aligned, enough for max_align_t. Not locked.
 
-// Bytes of bookkeeping in front of every payload.
 #define HEAP_HEADER_SIZE 32
-// The smallest payload a block can hold, and the alignment step of every size.
 #define HEAP_MIN_SIZE 16
 #define HEAP_ALIGN    16
 
@@ -44,13 +34,12 @@ typedef struct {
 
 kstatus_t heap_init(heap_t *heap, void *base, uint64_t size);
 
-// Returns the payload of the first free block that fits. Everything the heap
-// hands out stays 16-byte aligned and is not zeroed.
+// First fit. The payload is 16-byte aligned and not zeroed.
 kstatus_t heap_alloc(heap_t *heap, uint64_t size, void **out);
 
 kstatus_t heap_free(heap_t *heap, void *ptr);
 
-// Bytes of free payload left in the region, headers and slack excluded.
+// Free payload bytes, headers and slack excluded.
 uint64_t heap_free_bytes(const heap_t *heap);
 
 #endif // MM_HEAP_H

@@ -2,13 +2,13 @@
 #include <stdint.h>
 #include "arch/cpuid.h"
 
-// About a second of PAUSEs on the target (a PAUSE takes on the order of 100
-// cycles there), several times the longest report.
+// About a second on the target, where a PAUSE takes about 100 cycles. That is
+// several times the longest report.
 #define CONSOLE_SPIN_LIMIT (1u << 24)
 
 // 1 + the APIC ID of the CPU that holds the lock, 0 while it is free.
 static uint32_t owner;
-// How many levels the owner holds. Only the owner touches it.
+// Levels the owner holds. Only the owner touches it.
 static uint32_t depth;
 
 static uint32_t me(void) {
@@ -28,7 +28,7 @@ void console_lock(void) {
             break;
         }
         if (spins == CONSOLE_SPIN_LIMIT) {
-            // The owner halted with it, or is stuck: take it anyway.
+            // The owner halted with the lock or is stuck, so take it anyway.
             __atomic_store_n(&owner, self, __ATOMIC_SEQ_CST);
             break;
         }

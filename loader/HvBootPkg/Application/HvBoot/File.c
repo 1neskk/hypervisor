@@ -8,14 +8,8 @@
 
 #include "HvBoot.h"
 
-/**
-  Reads a whole file from the volume this image was loaded from.
-
-  @param[in]  ImageHandle  The bootloader's image handle.
-  @param[in]  Path         Absolute path on that volume.
-  @param[out] Buffer       Pool buffer holding the file; free with FreePool.
-  @param[out] Size         File size in bytes.
-**/
+// Reads Path from the volume this image was loaded from. The caller frees *Buffer
+// with FreePool().
 EFI_STATUS LoadKernelFile(
     IN  EFI_HANDLE  ImageHandle,
     IN  CHAR16      *Path,

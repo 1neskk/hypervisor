@@ -6,8 +6,8 @@
 #include "vmx/caps.h"
 #include "vmx/vmcs.h"
 
-// A fake MSR file for vmx_caps_read(). Reading an MSR the fake CPU doesn't
-// have fails the test, as it would raise #GP on hardware.
+// Reading an MSR the fake CPU doesn't have fails the test, as it would raise #GP
+// on hardware.
 typedef struct {
     uint32_t index;
     uint64_t value;
@@ -55,9 +55,8 @@ static bool was_read(uint32_t msr) {
 
 #define ARRAY_LEN(a) (sizeof(a) / sizeof((a)[0]))
 
-// A CPU that allows everything the design asks for, with the TRUE MSRs. The
-// plain control MSRs hold different values (the default1 class forced to 1), so
-// a test can tell which ones were used.
+// Allows everything the design asks for. The plain control MSRs hold other values
+// than the TRUE ones, so a test can tell which were used.
 static const fake_msr_t full_cpu[] = {
     {IA32_VMX_BASIC, BASIC(0x4, 0x1000, VMX_MEM_TYPE_WB) | VMX_BASIC_INS_OUTS_INFO | VMX_BASIC_TRUE_CTLS},
     {IA32_VMX_PINBASED_CTLS,       ctl_msr(VMX_PIN_DEFAULT1,   0x000000FF)},
@@ -81,8 +80,7 @@ static const fake_msr_t full_cpu[] = {
     {IA32_VMX_VMFUNC,              0x1},
 };
 
-// An early VMX CPU: no TRUE MSRs, no secondary or tertiary controls, so no
-// EPT. Only the MSRs every VMX CPU has exist.
+// An early VMX CPU: no TRUE MSRs and no secondary controls, so no EPT.
 static const fake_msr_t old_cpu[] = {
     {IA32_VMX_BASIC,          BASIC(0xD, 0x400, VMX_MEM_TYPE_WB)},
     {IA32_VMX_PINBASED_CTLS,  ctl_msr(VMX_PIN_DEFAULT1, 0x0000003F)},
@@ -96,8 +94,8 @@ static const fake_msr_t old_cpu[] = {
     {IA32_VMX_CR4_FIXED1,     0x000027FF},
 };
 
-// Secondary controls without EPT or VPID, so IA32_VMX_EPT_VPID_CAP doesn't
-// exist, but with VM functions, so IA32_VMX_VMFUNC does.
+// Secondary controls without EPT or VPID, but with VM functions, so
+// IA32_VMX_EPT_VPID_CAP doesn't exist and IA32_VMX_VMFUNC does.
 static const fake_msr_t no_ept_cpu[] = {
     {IA32_VMX_BASIC,           BASIC(0x4, 0x1000, VMX_MEM_TYPE_WB)},
     {IA32_VMX_PINBASED_CTLS,   ctl_msr(VMX_PIN_DEFAULT1, 0x0000007F)},
@@ -113,10 +111,9 @@ static const fake_msr_t no_ept_cpu[] = {
     {IA32_VMX_VMFUNC,          0x1},
 };
 
-// What this kernel printed when booted in QEMU with KVM (`-accel kvm -cpu
-// host`) on an i7-12700K host: KVM's nested VMX, not the bare CPU's. The
-// plain control MSRs are left out, since a CPU with the TRUE MSRs doesn't need
-// them read.
+// Printed by this kernel in QEMU with `-accel kvm -cpu host` on an i7-12700K, so
+// it is KVM's nested VMX, not the bare CPU's. The plain control MSRs are left out,
+// because a CPU with the TRUE MSRs doesn't need them.
 static const fake_msr_t nested_kvm_12700k[] = {
     {IA32_VMX_BASIC,               0x01D8100011E57ED0},
     {IA32_VMX_TRUE_PINBASED_CTLS,  0x000000FF00000016},
@@ -164,8 +161,8 @@ static void test_basic_fields(void) {
 }
 
 static void test_control_values(void) {
-    // The TRUE primary controls of full_cpu: CR3 exits may be 0, bits 1, 4-6,
-    // 8, 13, 14 and 26 of the default1 class may not.
+    // The TRUE primary controls of full_cpu: CR3 exits may be 0, bits 1, 4-6, 8,
+    // 13, 14 and 26 of the default1 class may not.
     vmx_ctl_cap_t cap = vmx_ctl_cap(ctl_msr(0x04006172, 0xFFFFFFFE), VMX_PROC_DEFAULT1);
     uint32_t value = 0;
 
@@ -184,8 +181,8 @@ static void test_control_values(void) {
     CHECK_EQ(vmx_ctl_value(cap, VMX_PROC_HLT_EXITING, VMX_PROC_HLT_EXITING, &value), KSTATUS_INVALID_ARGUMENT);
     CHECK_EQ(vmx_ctl_value(cap, 0, 0, nullptr), KSTATUS_INVALID_ARGUMENT);
 
-    // From the plain MSR, which reports the whole default1 class as must-be-1,
-    // the CR3 exits can't be turned off.
+    // The plain MSR reports the whole default1 class as must-be-1, so the CR3
+    // exits can't be turned off.
     vmx_ctl_cap_t plain = vmx_ctl_cap(ctl_msr(VMX_PROC_DEFAULT1, 0xFFFFFFFE), VMX_PROC_DEFAULT1);
     CHECK_EQ(vmx_ctl_value(plain, 0, VMX_PROC_CR3_LOAD_EXITING, &value), KSTATUS_NOT_SUPPORTED);
 
@@ -221,8 +218,8 @@ static void test_read_full_cpu(void) {
     }
 }
 
-// Every optional MSR stays unread when the MSRs before it say it doesn't
-// exist, and the capabilities it would report read as absent.
+// Every optional MSR stays unread when the MSRs before it say it doesn't exist,
+// and its capabilities read as absent.
 static void test_read_old_cpu(void) {
     vmx_caps_t caps;
     use_msrs(old_cpu, ARRAY_LEN(old_cpu));
@@ -325,8 +322,8 @@ static void test_missing_counts_required_features(void) {
     CHECK_EQ(vmx_caps_missing(&caps), 0);
 }
 
-// Each entry of the feature table names a real bit of the right width, and
-// only control bits can be wanted at 0.
+// Each entry names a real bit of the right width, and only control bits can be
+// wanted at 0.
 static void test_feature_table(void) {
     CHECK(vmx_feature_count > 0);
     for (size_t i = 0; i < vmx_feature_count; i++) {
@@ -349,8 +346,7 @@ static void test_feature_table(void) {
     }
 }
 
-// Two reads of one CPU are equal, and a change in any one field, first or last
-// included, tells them apart.
+// A change in any one field, first or last included, tells two CPUs apart.
 static void test_caps_equal(void) {
     vmx_caps_t a, b;
     use_msrs(full_cpu, ARRAY_LEN(full_cpu));
@@ -403,8 +399,8 @@ static void test_feature_control(void) {
     CHECK_EQ(vmx_feature_control_value(0, nullptr), KSTATUS_INVALID_ARGUMENT);
 }
 
-// The fixed bits of nested_kvm_12700k: CR0 must have PE, NE and PG, CR4 must
-// have VMXE, and CR4 bits 12 (LA57), 14, 15 and 19 must be 0.
+// nested_kvm_12700k: CR0 must have PE, NE and PG, CR4 must have VMXE, and CR4 bits
+// 12 (LA57), 14, 15 and 19 must be 0.
 static void test_cr_fixed_bits(void) {
     const uint64_t cr0_fixed0 = 0x80000021, cr0_fixed1 = 0xFFFFFFFF;
     const uint64_t cr4_fixed0 = 0x00002000, cr4_fixed1 = 0x00F72FFF;

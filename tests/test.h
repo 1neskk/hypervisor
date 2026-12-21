@@ -1,8 +1,8 @@
 #ifndef TEST_H
 #define TEST_H
 
-// Minimal host test harness: CHECK and CHECK_EQ record a failure and keep
-// going, and main() ends with `return test_result();`.
+// CHECK and CHECK_EQ record a failure and keep going, and main() ends with
+// `return test_result();`.
 
 #include <stdint.h>
 #include <stdio.h>

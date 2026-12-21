@@ -61,8 +61,8 @@ static void test_appends_and_drops_cr(uint8_t *buf) {
     CHECK_EQ(h->boot_id, 0x1234); // the kernel never rewrites the loader's fields
 }
 
-// The loader kept the previous run (head 100) and this boot starts there; the
-// kernel continues the stream across the wrap instead of starting over.
+// The loader kept the previous run, so the kernel continues the stream at head 100
+// across the wrap instead of starting over.
 static void test_continues_existing_stream(uint8_t *buf) {
     make_ring(buf, 100, 100);
     CHECK_EQ(hvlog_attach(buf, TOTAL), KSTATUS_SUCCESS);

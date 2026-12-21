@@ -7,22 +7,14 @@
 
 #include "HvBoot.h"
 
-//
-// Extra descriptors reserved on top of the current map size: the boot data
-// allocations below, and whatever runs before HandoffFill() takes the map,
-// split a few more regions.
-//
+// Extra descriptors on top of the current map size. Allocations before
+// HandoffFill() takes the map split a few more regions.
 #define MEMORY_MAP_SLACK  32
 
-//
-// Extra BOOT_INFO regions on top of one per descriptor: labeling a
-// handed-over block can split the descriptor it sits in into three.
-//
+// Labeling a handed-over block can split its descriptor into three.
 #define BLOCK_REGION_SLACK  (2 * HVBOOT_MAX_BLOCKS)
 
-/**
-  Returns a pool copy of the current memory map.
-**/
+// The caller frees *Map with FreePool().
 STATIC EFI_STATUS GetMemoryMapCopy(
     OUT EFI_MEMORY_DESCRIPTOR  **Map,
     OUT UINTN                  *MapSize,
@@ -47,7 +39,7 @@ STATIC EFI_STATUS GetMemoryMapCopy(
             FreePool (*Map);
         }
 
-        // Room for the pool allocation itself splitting a region.
+        // The pool allocation itself may split a region.
         Size += 4 * sizeof (EFI_MEMORY_DESCRIPTOR);
         *Map = AllocatePool (Size);
         if (*Map == NULL) {
@@ -68,10 +60,8 @@ STATIC EFI_STATUS GetMemoryMapCopy(
     return EFI_SUCCESS;
 }
 
-/**
-  Computes the end of the physical range the identity and HHDM maps cover:
-  the highest memory map address or framebuffer end, rounded up to 1 GiB.
-**/
+// The end of what the identity and HHDM maps cover: the highest memory map
+// address or framebuffer end, rounded up to 1 GiB.
 EFI_STATUS GetMaxPhysicalAddress(
     IN  CONST BOOT_FRAMEBUFFER  *Framebuffer,
     OUT UINT64                  *MaxPhys
@@ -112,10 +102,7 @@ EFI_STATUS GetMaxPhysicalAddress(
     return EFI_SUCCESS;
 }
 
-/**
-  Reserves the VMM's memory pool: VMM_POOL_SIZE bytes, physically
-  contiguous, anywhere in RAM.  The kernel's frame allocator manages it.
-**/
+// VMM_POOL_SIZE contiguous bytes, which the kernel's frame allocator manages.
 EFI_STATUS VmmPoolAllocate(
     OUT EFI_PHYSICAL_ADDRESS  *VmmPool
 )
@@ -131,17 +118,9 @@ EFI_STATUS VmmPoolAllocate(
     return EFI_SUCCESS;
 }
 
-/**
-  Allocates everything the handoff needs: the BOOT_INFO and its memory-map
-  array (one block), the kernel stack, and a buffer for the UEFI memory map
-  that HandoffFill() translates. The kernel's map lists the first two as
-  BootMemBootData.
-
-  BOOT_INFO's map has room for the map as it is now plus MEMORY_MAP_SLACK
-  descriptors, which covers the console pool LogPrint() can use while it
-  draws on screen. Allocate nothing else between this call and
-  HandoffFill().
-**/
+// Allocates BOOT_INFO with its map, the kernel stack and a UEFI map buffer.
+// Allocate nothing between this and HandoffFill(). MEMORY_MAP_SLACK covers what
+// LogPrint() may allocate while it draws.
 EFI_STATUS HandoffAllocate(
     OUT HANDOFF  *Handoff
 )
@@ -227,22 +206,16 @@ STATIC UINT32 TranslateMemoryType(
         case EfiRuntimeServicesData:
             return BootMemRuntimeServices;
 
-        // hvboot's own blocks (HVBOOT_MEM_TYPE) are labeled by address in
-        // TranslateMemoryMap(); the rest of the reserved memory is the
-        // firmware's.
+        // TranslateMemoryMap() labels hvboot's own blocks by address. The rest
+        // of the reserved memory is the firmware's.
         default:
             return BootMemReserved;
     }
 }
 
-/**
-  Sorts the UEFI memory map by PhysicalStart, in place. The UEFI spec does
-  not promise any order, and firmware does not always keep one: OVMF with
-  more than about 3 GiB lists the RAM above 4 GiB before the PCIe ECAM and
-  flash windows below it. The kernel requires an ascending map.
-
-  Insertion sort: the map is short and nearly sorted.
-**/
+// UEFI promises no order, and OVMF with over 3 GiB lists the RAM above 4 GiB
+// first, but the kernel needs an ascending map. Insertion sort, because the map
+// is short and nearly sorted.
 STATIC VOID SortMemoryMap(
     IN OUT EFI_MEMORY_DESCRIPTOR  *Map,
     IN     UINTN                  MapSize,
@@ -256,7 +229,7 @@ STATIC VOID SortMemoryMap(
     UINTN                  Index;
     UINTN                  Slot;
 
-    // Firmware descriptors are 40 or 48 bytes; anything this large is left
+    // Firmware descriptors are 40 or 48 bytes. Anything this large stays
     // unsorted, and the kernel's ordering check reports it.
     if (DescriptorSize > sizeof (Temp)) {
         return;
@@ -281,12 +254,8 @@ STATIC VOID SortMemoryMap(
     }
 }
 
-/**
-  Appends [Base, Base + Length) to Regions as Type, merged into the last
-  region if that one has the same type and ends at Base.
-
-  @return FALSE if Regions is full.
-**/
+// Merges with the last region if it has the same type and ends at Base. Returns
+// FALSE if Regions is full.
 STATIC BOOLEAN AppendRegion(
     IN OUT BOOT_MEMORY_REGION  *Regions,
     IN OUT UINTN               *Count,
@@ -318,13 +287,8 @@ STATIC BOOLEAN AppendRegion(
     return TRUE;
 }
 
-/**
-  Converts the UEFI memory map into BOOT_MEMORY_REGIONs, merging adjacent
-  regions of the same type. hvboot's own blocks (BlockList()) sit inside
-  HVBOOT_MEM_TYPE descriptors; each gets the type it was allocated for.
-
-  @return The number of regions written.
-**/
+// Merges adjacent regions of one type, and gives each of hvboot's own blocks the
+// type it was allocated for. Returns the number of regions written.
 STATIC UINTN TranslateMemoryMap(
     IN  CONST EFI_MEMORY_DESCRIPTOR  *Map,
     IN  UINTN                        MapSize,
@@ -358,8 +322,7 @@ STATIC UINTN TranslateMemoryMap(
         End = Base + EFI_PAGES_TO_SIZE ((UINTN)Descriptor->NumberOfPages);
         Type = TranslateMemoryType (Descriptor->Type);
 
-        // One piece per stretch of the descriptor that is all one block, or
-        // all outside the blocks. Blocks never overlap.
+        // One piece per stretch that is all one block, or all outside them.
         while (Base < End) {
             PieceEnd = End;
             PieceType = Type;
@@ -387,8 +350,8 @@ STATIC UINTN TranslateMemoryMap(
         }
     }
 
-    // A block outside HVBOOT_MEM_TYPE descriptors is missing from the map,
-    // and if it is the kernel, its page tables or BOOT_INFO, the kernel stops.
+    // A block outside HVBOOT_MEM_TYPE descriptors is missing from the map, and
+    // the kernel may stop on it.
     BlockBytes = 0;
     for (Index = 0; Index < BlockCount; Index++) {
         BlockBytes += Blocks[Index].Length;
@@ -401,11 +364,7 @@ STATIC UINTN TranslateMemoryMap(
     return Count;
 }
 
-/**
-  Fills in BOOT_INFO from a snapshot of the UEFI memory map. Boot services
-  keep running: the kernel returns to hvboot on every processor (BootInfo.h,
-  "Kernel entry contract").
-**/
+// Fills BOOT_INFO from a snapshot of the UEFI map. Boot services keep running.
 EFI_STATUS HandoffFill(
     IN HANDOFF                 *Handoff,
     IN CONST LOADED_KERNEL     *Kernel,
@@ -463,18 +422,9 @@ EFI_STATUS HandoffFill(
     return EFI_SUCCESS;
 }
 
-/**
-  Checks, in a fresh UEFI memory map, that every block hvboot handed to the
-  kernel (BlockList()) is still wholly EfiReservedMemoryType. That map is the
-  one the OS the firmware boots next gets, and reserved memory is the type
-  no OS uses (UEFI 2.10, "Memory Type Usage after ExitBootServices()").
-
-  A block may span several reserved descriptors, so each block counts the
-  reserved bytes it overlaps; descriptors never overlap each other.
-
-  @retval EFI_SUCCESS        Every block is reserved.
-  @retval EFI_NOT_FOUND      Some block is not; the log names each one.
-**/
+// Checks that a fresh UEFI map, the one the OS gets, still lists every block as
+// reserved. A block may span several descriptors, so count the bytes they cover.
+// UEFI 2.10, "Memory Type Usage after ExitBootServices()"
 EFI_STATUS CheckBlocksReserved(
     VOID
 )

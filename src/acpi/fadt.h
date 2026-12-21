@@ -6,27 +6,24 @@
 #include "acpi/tables.h"
 #include "status.h"
 
-// The FADT describes the fixed ACPI hardware: where the PM1 control registers
-// are (writing SLP_TYP and SLP_EN there enters S5), the ACPI PM timer, the
-// reset register, the SCI, and whether the platform is HW-reduced. The VMM
-// traps guest writes to PM1 control and the reset register, and emulates the
-// PM timer for Windows.
+// The FADT says where the PM1 control registers, PM timer and reset register
+// are. The VMM traps guest writes to PM1 control and the reset register, and
+// emulates the PM timer for Windows.
 
-// ACPI 6.5, "Fixed ACPI Description Table (FADT)". The signature is older
-// than the table's name.
+// ACPI 6.5, "Fixed ACPI Description Table (FADT)"
 #define ACPI_SIG_FADT "FACP"
 
 // The ACPI 1.0 FADT ends after flags. Later revisions append fields, so a
 // table may stop anywhere from here to sizeof(acpi_fadt_t).
 #define FADT_ACPI1_SIZE 116
 
-// ACPI 6.5, "Fixed ACPI Description Table (FADT)", the revision 6 layout. The
-// 32-bit block addresses are I/O ports; each X_ field is the 64-bit GAS that
-// replaces one of them.
+// The revision 6 layout. The 32-bit block addresses are I/O ports, and each X_
+// field is the 64-bit GAS that replaces one of them.
+// ACPI 6.5, "Fixed ACPI Description Table (FADT)"
 typedef struct __attribute__((packed)) {
-    acpi_sdt_header_t header;  // signature ACPI_SIG_FADT
+    acpi_sdt_header_t header;
     uint32_t firmware_ctrl;    // FACS, 32-bit
-    uint32_t dsdt;             // DSDT, 32-bit
+    uint32_t dsdt;
     uint8_t  reserved0;        // INT_MODEL in ACPI 1.0
     uint8_t  preferred_pm_profile;
     uint16_t sci_int;          // the SCI's 8259 IRQ, or its GSI when there is no 8259
@@ -37,16 +34,16 @@ typedef struct __attribute__((packed)) {
     uint8_t  pstate_cnt;
     uint32_t pm1a_evt_blk;
     uint32_t pm1b_evt_blk;
-    uint32_t pm1a_cnt_blk;     // I/O port of the PM1a control registers
-    uint32_t pm1b_cnt_blk;     // I/O port of the PM1b control registers, 0 if absent
+    uint32_t pm1a_cnt_blk;
+    uint32_t pm1b_cnt_blk;     // 0 if absent
     uint32_t pm2_cnt_blk;
-    uint32_t pm_tmr_blk;       // I/O port of the PM timer
+    uint32_t pm_tmr_blk;
     uint32_t gpe0_blk;
     uint32_t gpe1_blk;
     uint8_t  pm1_evt_len;
-    uint8_t  pm1_cnt_len;      // bytes in each PM1 control block, at least 2
+    uint8_t  pm1_cnt_len;      // bytes in each block, at least 2
     uint8_t  pm2_cnt_len;
-    uint8_t  pm_tmr_len;       // bytes in the PM timer block, 4 when there is a timer
+    uint8_t  pm_tmr_len;       // 4 when there is a timer
     uint8_t  gpe0_blk_len;
     uint8_t  gpe1_blk_len;
     uint8_t  gpe1_base;
@@ -60,12 +57,12 @@ typedef struct __attribute__((packed)) {
     uint8_t  day_alrm;
     uint8_t  mon_alrm;
     uint8_t  century;
-    uint16_t iapc_boot_arch;   // FADT_BOOT_ARCH_*; reserved (0) in ACPI 1.0
+    uint16_t iapc_boot_arch;   // reserved (0) in ACPI 1.0
     uint8_t  reserved1;
-    uint32_t flags;            // FADT_FLAG_*
+    uint32_t flags;
     // ACPI 1.0 ends here.
     acpi_gas_t reset_reg;      // meaningful only with FADT_FLAG_RESET_REG_SUP
-    uint8_t  reset_value;      // what to write to reset_reg
+    uint8_t  reset_value;
     uint16_t arm_boot_arch;
     uint8_t  minor_version;
     uint64_t x_firmware_ctrl;
@@ -114,12 +111,12 @@ _Static_assert(offsetof(acpi_fadt_t, hypervisor_vendor_identity) == 268, "acpi_f
 #define FADT_BOOT_ARCH_PCIE_ASPM_CONTROLS   (1u << 4) // the OS must not enable ASPM
 #define FADT_BOOT_ARCH_CMOS_RTC_NOT_PRESENT (1u << 5) // no RTC at ports 70h and 71h
 
-// What the VMM keeps from the FADT, the same whatever its revision. A GAS
-// whose address is 0 is a register the platform doesn't have.
+// What the VMM keeps, whatever the table's revision. A GAS whose address is 0
+// is a register the platform doesn't have.
 typedef struct {
-    uint8_t  revision;  // header revision
-    uint32_t flags;     // FADT_FLAG_*
-    uint16_t boot_arch; // IAPC_BOOT_ARCH, FADT_BOOT_ARCH_*
+    uint8_t  revision;
+    uint32_t flags;
+    uint16_t boot_arch; // FADT_BOOT_ARCH_*
     uint16_t sci_irq;
     acpi_gas_t pm1a_cnt, pm1b_cnt, pm_tmr;
     acpi_gas_t reset_reg; // meaningful only with FADT_FLAG_RESET_REG_SUP
@@ -127,15 +124,8 @@ typedef struct {
     acpi_gas_t sleep_control, sleep_status; // the HW-reduced S5 path
 } fadt_info_t;
 
-// Reads the FADT into *info. table must be readable for table->length bytes,
-// as acpi_table_find() returns it; this does not check the checksum again.
-//
-// A field past the end of an older, shorter FADT reads as 0. PM1a control,
-// PM1b control and the PM timer come from their X_ GAS when its address is
-// nonzero, and otherwise from the legacy I/O port fields.
-//
-// KSTATUS_MALFORMED when the table is shorter than the ACPI 1.0 FADT, or when
-// a legacy block it has to convert is too long for a GAS's 8-bit width.
+// Doesn't check the checksum. A field past the end of an older FADT reads as 0.
+// PM1 control and the PM timer prefer their X_ GAS over the legacy I/O port.
 kstatus_t fadt_parse(const acpi_sdt_header_t *table, fadt_info_t *info);
 
 #endif // ACPI_FADT_H

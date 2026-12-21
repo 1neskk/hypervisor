@@ -3,11 +3,9 @@
 #include "arch/msr.h"
 #include "vmx/vmcs.h"
 
-// The guest sees the CPU's own answers, with two changes: VMX and SMX are
-// hidden, since the VMX instructions and GETSEC raise #UD under this VMM; and
-// OSXSAVE and OSPKE follow the guest's CR4, not the VMM's (the VMM's host CR4
-// sets OSXSAVE so it can execute XSETBV, and CPUID reflects the CR4 it runs
-// under). SDM Vol. 2A, "CPUID—CPU Identification".
+// Hides VMX and SMX, whose instructions raise #UD under this VMM. OSXSAVE and
+// OSPKE must follow the guest's CR4, but the CPU copies them from the VMM's.
+// SDM Vol. 2A, "CPUID—CPU Identification"
 cpuid_regs_t guest_cpuid(uint32_t leaf, uint32_t subleaf, uint64_t guest_cr4, cpuid_regs_t cpu) {
     if (leaf == CPUID_LEAF_FEATURES) {
         cpu.ecx &= ~(CPUID_FEATURES_ECX_VMX | CPUID_FEATURES_ECX_SMX | CPUID_FEATURES_ECX_OSXSAVE);
@@ -23,8 +21,8 @@ cpuid_regs_t guest_cpuid(uint32_t leaf, uint32_t subleaf, uint64_t guest_cr4, cp
     return cpu;
 }
 
-// No exception pushes an error code in real mode, and VM entry fails if the
-// VMM asks for one there (SDM Vol. 3C, "VM-Entry Control Fields").
+// Real mode pushes no error codes, and VM entry fails if asked for one there.
+// SDM Vol. 3C, "VM-Entry Control Fields"
 uint32_t hw_exception_info(uint8_t vector, bool has_error, uint64_t guest_cr0) {
     uint32_t info = vector | (VMX_INTR_TYPE_HW_EXCEPTION << VMX_INTR_INFO_TYPE_SHIFT) | VMX_INTR_INFO_VALID;
     if (has_error && (guest_cr0 & CR0_PE)) {
@@ -33,15 +31,12 @@ uint32_t hw_exception_info(uint8_t vector, bool has_error, uint64_t guest_cr0) {
     return info;
 }
 
-// Emulates what the CPU would do with the write: the #GP checks of MOV to CR0
-// (SDM Vol. 2B, "MOV—Move to/from Control Registers"), and, when PG changes,
-// entering or leaving IA-32e mode, which the CPU does by itself for a write
-// that doesn't exit (SDM Vol. 3A, "Initializing IA-32e Mode" and "Switching Out
-// of IA-32e Mode Operation").
+// Makes the #GP checks of MOV to CR0, and enters or leaves IA-32e mode when PG
+// changes. SDM Vol. 2B, "MOV—Move to/from Control Registers", Vol. 3A,
+// "Initializing IA-32e Mode", "Switching Out of IA-32e Mode Operation"
 cr0_write_t guest_write_cr0(const guest_mode_t *guest, uint64_t operand, guest_cr0_t *out) {
-    // Outside 64-bit mode the operand is 32 bits wide, and the CPU clears the
-    // upper half of the control register (SDM Vol. 3A, "Control Registers").
-    // The upper half of the guest's register is left over from 64-bit code.
+    // Outside 64-bit mode the operand is 32 bits wide. The register's upper half
+    // is left over from 64-bit code. SDM Vol. 3A, "Control Registers"
     bool code_64 = (guest->efer & IA32_EFER_LMA) && (guest->cs_ar & VMX_AR_L);
     uint64_t value = code_64 ? operand : (uint32_t)operand;
 
@@ -53,9 +48,9 @@ cr0_write_t guest_write_cr0(const guest_mode_t *guest, uint64_t operand, guest_c
     uint64_t efer = guest->efer;
     bool paging_on = (value & CR0_PG) && !(guest->cr0 & CR0_PG);
     bool paging_off = !(value & CR0_PG) && (guest->cr0 & CR0_PG);
-    // PCIDs exist only in IA-32e mode, and CET needs write protection (SDM Vol.
-    // 3A, "Process-Context Identifiers (PCIDs)" and "Control Registers"). VM
-    // entry fails on either combination.
+    // PCIDs need IA-32e mode, and CET needs write protection. VM entry fails on
+    // either combination too. SDM Vol. 3A, "Process-Context Identifiers (PCIDs)",
+    // "Control Registers"
     if ((paging_off && (guest->cr4 & CR4_PCIDE)) || (!(value & CR0_WP) && (guest->cr4 & CR4_CET))) {
         return CR0_WRITE_GP;
     }
@@ -71,19 +66,17 @@ cr0_write_t guest_write_cr0(const guest_mode_t *guest, uint64_t operand, guest_c
         efer &= ~IA32_EFER_LMA;
     }
 
-    // With EPT, VM entry loads the four PDPTEs of 32-bit PAE paging from the
-    // VMCS, and only the CPU's own CR writes refresh those fields (SDM Vol.
-    // 3C, "Loading Page-Directory-Pointer-Table Entries"; SDM Vol. 3A, "PDPTE
-    // Registers"). Emulating the load is not worth it for 64-bit guests, which
-    // never use PAE paging outside IA-32e mode.
+    // The CPU would load the PDPTEs of 32-bit PAE paging into the VMCS here. Not
+    // emulated, because 64-bit guests never use that mode.
+    // SDM Vol. 3C, "Loading Page-Directory-Pointer-Table Entries"
     uint64_t changed = value ^ guest->cr0;
     bool pae_paging = (value & CR0_PG) && (guest->cr4 & CR4_PAE) && !(efer & IA32_EFER_LMA);
     if (pae_paging && (changed & (CR0_PG | CR0_CD | CR0_NW))) {
         return CR0_WRITE_PAE_PAGING;
     }
 
-    // A MOV to CR0 that changes PG or WP flushes the TLB (SDM Vol. 3A,
-    // "Invalidation of TLBs and Paging-Structure Caches").
+    // Changing PG or WP flushes the TLB.
+    // SDM Vol. 3A, "Invalidation of TLBs and Paging-Structure Caches"
     *out = (guest_cr0_t){
         .cr0 = value,
         .efer = efer,

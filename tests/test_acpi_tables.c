@@ -4,9 +4,8 @@
 #include "acpi/tables.h"
 #include "test.h"
 
-// A window of fake physical memory, read through fake_map() as the kernel
-// reads the HHDM. A read that leaves the window fails the map, so a parser
-// that reads past a structure shows up as a failed call.
+// Fake physical memory, read through fake_map() as the kernel reads the HHDM. A
+// read that leaves the window fails, so a parser that overruns shows.
 #define FAKE_BASE 0x7FE00000ull
 #define FAKE_SIZE 0x4000ull
 static uint8_t fake_mem[FAKE_SIZE] __attribute__((aligned(4096)));
@@ -23,8 +22,7 @@ static uint8_t *at(uint64_t phys) {
     return fake_mem + (phys - FAKE_BASE);
 }
 
-// Where the standard layout puts each structure. The XSDT is 8-byte aligned,
-// so its entries, at offset 36, are not.
+// The XSDT is 8-byte aligned, so its entries, at offset 36, are not.
 #define RSDP_PHYS  (FAKE_BASE + 0x000)
 #define XSDT_PHYS  (FAKE_BASE + 0x100)
 #define RSDT_PHYS  (FAKE_BASE + 0x200)
@@ -48,7 +46,6 @@ static void set_length(uint64_t phys, uint32_t length) {
     memcpy(at(phys) + offsetof(acpi_sdt_header_t, length), &length, sizeof length);
 }
 
-// A table with a correct checksum: the header, then body_len bytes of body.
 static void put_table(uint64_t phys, const char *sig, const void *body, uint32_t body_len) {
     acpi_sdt_header_t header = {
         .length = (uint32_t)sizeof header + body_len,
@@ -83,8 +80,8 @@ static void put_rsdp(uint64_t phys, uint8_t revision, uint32_t rsdt_phys, uint64
     memcpy(rsdp.signature, ACPI_RSDP_SIGNATURE, sizeof rsdp.signature);
     memcpy(rsdp.oem_id, "HVTEST", sizeof rsdp.oem_id);
 
-    // An ACPI 1.0 RSDP is only the first 20 bytes. The extended checksum
-    // covers the first one, so it goes second.
+    // An ACPI 1.0 RSDP is only the first 20 bytes. The extended checksum covers
+    // the first one, so it goes second.
     memcpy(at(phys), &rsdp, revision >= ACPI_RSDP_REVISION_2 ? sizeof rsdp : ACPI_RSDP_V1_SIZE);
     set_checksum(at(phys), ACPI_RSDP_V1_SIZE, offsetof(acpi_rsdp_t, checksum));
     if (revision >= ACPI_RSDP_REVISION_2) {
@@ -100,8 +97,8 @@ static void put_rsdt(const uint32_t *entries, uint32_t count) {
     put_table(RSDT_PHYS, ACPI_SIG_RSDT, entries, count * (uint32_t)sizeof entries[0]);
 }
 
-// An ACPI 2.0+ layout: the XSDT lists four tables and the RSDT, for ACPI 1.0
-// operating systems, only two, so a test can tell which root was used.
+// The XSDT lists four tables and the RSDT only two, so a test can tell which root
+// was used.
 static void standard_layout(void) {
     memset(fake_mem, 0, sizeof fake_mem);
     put_body_table(FACP_PHYS, "FACP");
@@ -128,8 +125,8 @@ static void test_uses_the_xsdt(void) {
     CHECK(strcmp(tables.oem_id, "HVTEST") == 0);
     CHECK_EQ(tables.count, 4);
 
-    // The entries are 64-bit and misaligned: read as plain uint64_t, UBSan's
-    // alignment check would stop the test here.
+    // The entries are 64-bit and misaligned, so UBSan would stop a plain
+    // uint64_t read here.
     CHECK((uintptr_t)(at(XSDT_PHYS) + sizeof(acpi_sdt_header_t)) % 8 != 0);
     CHECK_EQ(acpi_table_phys(&tables, 0), FACP_PHYS);
     CHECK_EQ(acpi_table_phys(&tables, 1), APIC_PHYS);
@@ -151,8 +148,8 @@ static void test_uses_the_xsdt(void) {
     CHECK(table == nullptr);
 }
 
-// An ACPI 1.0 RSDP has no length or XSDT. This one ends exactly where the
-// fake memory does, so reading the 36 bytes of a 2.0 RSDP would fail.
+// An ACPI 1.0 RSDP has no length or XSDT. This one ends exactly where the fake
+// memory does, so reading the 36 bytes of a 2.0 RSDP would fail.
 static void test_acpi1_uses_the_rsdt(void) {
     standard_layout();
     uint64_t rsdp_phys = FAKE_BASE + FAKE_SIZE - ACPI_RSDP_V1_SIZE;
@@ -183,8 +180,7 @@ static void test_rsdt_when_there_is_no_xsdt(void) {
     CHECK_EQ(tables.count, 2);
 }
 
-// A root whose length ends partway through an entry: the partial entry is
-// left out.
+// A root whose length ends partway through an entry leaves that entry out.
 static void test_partial_entry_left_out(void) {
     standard_layout();
     uint8_t body[2 * sizeof(uint32_t) + 3] = {0};
@@ -282,16 +278,15 @@ static void test_find_checks_each_table(void) {
     CHECK_EQ(acpi_table_find(&tables, "APIC", 0, &table), KSTATUS_SUCCESS);
     CHECK(table == (const void *)at(APIC_PHYS));
 
-    // An entry pointing outside memory stops a search that reaches it, and
-    // only one that reaches it.
+    // An entry pointing outside memory stops only a search that reaches it.
     const uint64_t bad_last[] = {APIC_PHYS, OUTSIDE};
     put_xsdt(bad_last, 2);
     CHECK_EQ(acpi_tables_init(&tables, RSDP_PHYS, fake_map, nullptr), KSTATUS_SUCCESS);
     CHECK_EQ(acpi_table_find(&tables, "APIC", 0, &table), KSTATUS_SUCCESS);
     CHECK_EQ(acpi_table_find(&tables, "FACP", 0, &table), KSTATUS_MALFORMED);
 
-    // A table with a bad checksum, or a length that doesn't fit, is refused
-    // when found; the others are still found.
+    // A table with a bad checksum or length is refused when found, and the others
+    // are still found.
     standard_layout();
     CHECK_EQ(acpi_tables_init(&tables, RSDP_PHYS, fake_map, nullptr), KSTATUS_SUCCESS);
     at(APIC_PHYS)[sizeof(acpi_sdt_header_t) + 5] ^= 0x40;

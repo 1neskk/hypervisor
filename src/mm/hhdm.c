@@ -5,7 +5,6 @@ uint64_t hhdm_offset;
 uint64_t hhdm_end;
 
 kstatus_t hhdm_init(uint64_t offset) {
-    // Offset must be in the higher-half and page-aligned.
     if (!(offset >> 63) || (offset & PAGE_MASK)) {
         return KSTATUS_INVALID_ARGUMENT;
     }
@@ -19,11 +18,11 @@ void hhdm_set_end(uint64_t end) {
 }
 
 bool hhdm_covers(uint64_t phys, uint64_t len) {
-    // Written so that phys + len never has to be computed: it can wrap.
+    // Never computes phys + len, which can wrap.
     return len <= hhdm_end && phys <= hhdm_end - len;
 }
 
-// Raises *end to base + size, if that is higher. False if base + size wraps.
+// False if base + size wraps.
 static bool raise_end(uint64_t *end, uint64_t base, uint64_t size) {
     uint64_t region_end = base + size;
     if (region_end < base) {

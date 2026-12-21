@@ -6,8 +6,8 @@
 #include "acpi/tables.h"
 #include "test.h"
 
-// MADTs are built here one structure at a time. madt_parse() trusts the
-// checksum acpi_table_find() already checked, so these tables don't set one.
+// Tables are built here one structure at a time, with no checksum, because
+// acpi_table_find() checks it before madt_parse() runs.
 static uint8_t table[2048] __attribute__((aligned(8)));
 static size_t table_len;
 
@@ -91,11 +91,8 @@ static const acpi_madt_t *end(void) {
 #define MPS_EDGE            0x4 // MPS INTI flags, trigger mode
 #define MPS_LEVEL           0xC
 
-// The target's 20 threads, with the APIC IDs Linux reports on it: each P-core
-// at 8n and 8n + 1, the E-cores at 72, 74, 76 and 78. The real MADT lists them
-// in APIC ID order, siblings side by side (test_target_madt). This synthetic
-// one lists first threads first and second threads last on purpose: MADT
-// order is then not APIC ID order, so a parser that sorts fails.
+// The target's 20 APIC IDs. The real MADT lists them in order, but this lists
+// second threads last, so a parser that sorts by APIC ID fails.
 static const uint32_t desktop_ids[] = {
     0, 8, 16, 24, 32, 40, 48, 56, 72, 74, 76, 78, // first thread of every core
     1, 9, 17, 25, 33, 41, 49, 57,                 // second thread of every P-core
@@ -108,8 +105,8 @@ static const acpi_madt_t *desktop_madt(void) {
     for (size_t i = 0; i < DESKTOP_CPUS; i++) {
         add_lapic((uint8_t)(i + 1), (uint8_t)desktop_ids[i], MADT_LAPIC_ENABLED);
     }
-    // Entries for threads this part doesn't have, as firmware shared with
-    // bigger parts lists them.
+    // Threads this part doesn't have, as firmware shared with bigger parts lists
+    // them.
     for (size_t i = 0; i < DESKTOP_DISABLED; i++) {
         add_lapic((uint8_t)(DESKTOP_CPUS + i + 1), MADT_LAPIC_ID_BROADCAST, 0);
     }
@@ -148,7 +145,6 @@ static void test_desktop(void) {
     CHECK_EQ(ioapics[0].phys, IOAPIC_DEFAULT);
     CHECK_EQ(ioapics[0].gsi_base, 0);
 
-    // Counting alone gives the same answer.
     madt_info_t counted;
     CHECK_EQ(madt_parse(madt, &counted, nullptr, 0, nullptr, 0), KSTATUS_SUCCESS);
     CHECK_EQ(counted.lapic_phys, info.lapic_phys);
@@ -163,9 +159,8 @@ static void test_desktop(void) {
     CHECK_EQ(counted.other_count, info.other_count);
 }
 
-// A list that is too small is filled up to its capacity, the counts still
-// come back, and the call fails. The heap copy lets ASan catch any write past
-// the end.
+// A short list is filled up to its capacity, the counts still come back, and the
+// call fails. The heap copy lets ASan catch a write past the end.
 static void test_capacity(void) {
     const acpi_madt_t *madt = desktop_madt();
     madt_info_t info;
@@ -186,12 +181,12 @@ static void test_capacity(void) {
     CHECK_EQ(madt_parse(madt, &info, nullptr, 0, nullptr, 1), KSTATUS_INVALID_ARGUMENT);
 }
 
-// Firmware that hands over in x2APIC mode may list every processor in x2APIC
-// structures, with IDs past 8 bits.
+// Firmware that hands over in x2APIC mode may list only x2APIC structures, with
+// IDs past 8 bits.
 static void test_x2apic_only(void) {
     begin(MADT_REVISION_ONLINE_CAPABLE, MADT_LAPIC_DEFAULT, 0);
-    // A 6-byte structure first, so the 32-bit fields after it are misaligned:
-    // UBSan would flag them if the structures weren't packed.
+    // 6 bytes, so the 32-bit fields after it are misaligned and UBSan flags them
+    // if the structures aren't packed.
     add_lapic_nmi(0xFF, 0, 1);
     add_x2apic(0x10000, 0, MADT_LAPIC_ENABLED);
     add_x2apic(0x10001, 1, MADT_LAPIC_ENABLED);
@@ -218,8 +213,8 @@ static void test_x2apic_only(void) {
     }
 }
 
-// With usable Local APIC structures in the table, an x2APIC structure below
-// 255 is a duplicate or a mistake; at 255 and up it is a real processor.
+// With usable Local APIC structures in the table, an x2APIC structure below 255
+// is a duplicate or a mistake. At 255 and up it is a real processor.
 static void test_x2apic_below_255_with_lapics(void) {
     begin(MADT_REVISION_ONLINE_CAPABLE, MADT_LAPIC_DEFAULT, 0);
     add_lapic(1, 0, MADT_LAPIC_ENABLED);
@@ -239,8 +234,7 @@ static void test_x2apic_below_255_with_lapics(void) {
     CHECK_EQ(cpus[2].apic_id, 300);
     CHECK_EQ(cpus[2].uid, 3);
 
-    // Disabled Local APIC structures don't count: the x2APIC one is the
-    // processor.
+    // Disabled Local APIC structures don't count: the x2APIC one is the processor.
     begin(MADT_REVISION_ONLINE_CAPABLE, MADT_LAPIC_DEFAULT, 0);
     add_lapic(1, 3, 0);
     add_x2apic(1, 3, MADT_LAPIC_ENABLED);
@@ -271,8 +265,8 @@ static void test_duplicates_and_broadcast(void) {
     CHECK_EQ(cpus[1].apic_id, 6);
 }
 
-// Online Capable exists from MADT revision 5; before that, the bit is
-// reserved and the entry is just disabled. With Enabled set, it is ignored.
+// Before MADT revision 5 the bit is reserved and the entry is just disabled. With
+// Enabled set, it is ignored.
 static void test_online_capable(void) {
     madt_info_t info;
 
@@ -371,8 +365,7 @@ static void test_malformed(void) {
     CHECK_EQ(madt_parse(end(), &info, nullptr, 0, nullptr, 0), KSTATUS_MALFORMED);
 }
 
-// The target's MADT, dumped from /sys/firmware/acpi/tables/APIC on its Arch
-// install: AMI firmware, OEM "ALASKA", revision 5, 476 bytes.
+// Dumped from /sys/firmware/acpi/tables/APIC on the target.
 static const uint8_t target_madt[] = {
 #embed "fixtures/target-madt.bin"
 };
@@ -396,8 +389,7 @@ static void test_target_madt(void) {
     CHECK_EQ(info.lapic_phys, MADT_LAPIC_DEFAULT);
     CHECK_EQ(info.flags, MADT_FLAG_PCAT_COMPAT);
     CHECK_EQ(info.cpu_count, TARGET_CPUS);
-    // Twelve more Local APIC entries, disabled with the broadcast ID: the
-    // firmware is shared with parts that have more threads.
+    // The firmware is shared with parts that have more threads.
     CHECK_EQ(info.cpu_disabled, 12);
     CHECK_EQ(info.cpu_online_capable, 0);
     CHECK_EQ(info.cpu_duplicate, 0);

@@ -30,15 +30,9 @@ PAGE = 0x1000
 
 LC_MAXADDR = 0x000000FFFFFFF000
 
-# --nmi sends the target an NMI as a message signalled interrupt: a DWORD
-# write of the message data to the message address, which the root complex
-# delivers to a local APIC instead of to memory (SDM Vol. 3A, "Message
-# Address Register Format", "Message Data Register Format"). Interrupt
-# remapping (VT-d) must be off for this compatibility format to get through.
-# The kernel's NMI handler then prints its exception report (RIP and the
-# registers) to serial, and so to the ring, and halts. Before the kernel
-# has loaded its IDT, the firmware's own handler takes the NMI instead: it
-# writes nothing to the ring and may stop the boot.
+# --nmi writes an MSI, which the root complex delivers to a local APIC. It needs
+# interrupt remapping (VT-d) off, and the kernel's IDT loaded to get a report.
+# SDM Vol. 3A, "Message Address Register Format", "Message Data Register Format"
 MSI_ADDRESS = 0xFEE00000          # bits 31:20 are 0FEEH
 MSI_DEST_SHIFT = 12               # destination APIC ID, bits 19:12
 MSI_DATA_NMI = 0b100 << 8         # delivery mode NMI; vector ignored, edge
@@ -158,10 +152,8 @@ def main():
             if bid != boot_id:
                 oldest = max(0, head - size)  # older bytes are overwritten
                 if boot_id is not None and boot_start > max(last, oldest):
-                    # The last boot went on writing after our last read, while
-                    # the target could not be read (DMA cut off, or reset).
-                    # A kept ring still holds that text, just before this
-                    # boot's: often the most telling part.
+                    # The last boot wrote this after our last read, while the target
+                    # couldn't be read. It is often the most telling part.
                     sink.emit(f"\n=== hvlog: end of boot_id {boot_id:#x}, "
                               f"not seen live ===\n")
                     sink.emit(ring.read_stream(size, max(last, oldest), boot_start))
@@ -182,8 +174,8 @@ def main():
 
             if head > last:
                 data = ring.read_stream(size, last, head)
-                # If the writer lapped us while we were reading, the oldest
-                # part of `data` may already be overwritten: check and retry.
+                # If the writer lapped us while we were reading, the oldest part of
+                # `data` may already be overwritten, so check and retry.
                 again = ring.header()
                 if again and again[2] == bid and again[1] - last > size:
                     continue

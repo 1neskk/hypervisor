@@ -3,8 +3,8 @@
 
 #include <stdint.h>
 
-// The time-stamp counter. On CPUs with an invariant TSC, the target among them,
-// it ticks at one rate in every power state (SDM Vol. 3B, "Invariant TSC").
+// With an invariant TSC, as on the target, it ticks at one rate in every power
+// state. SDM Vol. 3B, "Invariant TSC"
 static inline uint64_t rdtsc(void) {
     uint32_t lo, hi;
     __asm__ volatile("rdtsc" : "=a"(lo), "=d"(hi));

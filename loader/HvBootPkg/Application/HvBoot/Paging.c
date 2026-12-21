@@ -5,11 +5,8 @@
 
 #include "HvBoot.h"
 
-//
-// Page-table entry bits, 4-level paging (SDM Vol. 3A, "Linear-Address
-// Translation with 4-Level Paging and 5-Level Paging"). PTE_LARGE is PS:
-// a 1 GiB page in a PDPTE, a 2 MiB page in a PDE.
-//
+// PTE_LARGE is PS: a 1 GiB page in a PDPTE, a 2 MiB page in a PDE. SDM Vol. 3A,
+// "Linear-Address Translation with 4-Level Paging and 5-Level Paging"
 #define PTE_PRESENT    BIT0
 #define PTE_WRITABLE   BIT1
 #define PTE_LARGE      BIT7
@@ -45,9 +42,7 @@ STATIC EFI_STATUS AllocateTable(
     return EFI_SUCCESS;
 }
 
-/**
-  Returns the table referenced by Table[Index], allocating it if needed.
-**/
+// Returns the table that Table[Index] points at, and allocates it if needed.
 STATIC EFI_STATUS NextLevel(
     IN  UINT64  *Table,
     IN  UINTN   Index,
@@ -82,10 +77,8 @@ EFI_STATUS PageTableCreate(
     return AllocateTable (Pml4);
 }
 
-/**
-  Maps [Virt, Virt + Size) to [Phys, Phys + Size) as present and writable,
-  with 2 MiB pages if Large is set and 4 KiB pages otherwise.
-**/
+// Maps present and writable, with 2 MiB pages if Large is set and 4 KiB pages
+// otherwise.
 EFI_STATUS PageMap(
     IN UINT64   *Pml4,
     IN UINT64   Virt,
@@ -143,12 +136,8 @@ EFI_STATUS PageMap(
     return EFI_SUCCESS;
 }
 
-/**
-  Builds the tables the kernel starts with: identity and HHDM maps of
-  [0, MaxPhys) with 2 MiB pages, plus the kernel image with 4 KiB pages.
-
-  @param[in]  MaxPhys  Top of physical memory to map, 1 GiB aligned.
-**/
+// Identity and HHDM maps of [0, MaxPhys) with 2 MiB pages, plus the kernel image
+// with 4 KiB pages. MaxPhys is 1 GiB aligned.
 EFI_STATUS BuildKernelPageTables(
     IN  CONST LOADED_KERNEL  *Kernel,
     IN  UINT64               MaxPhys,

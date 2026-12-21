@@ -6,15 +6,9 @@
 
 #include "HvBoot.h"
 
-/**
-  Runs on each AP: enters the kernel, which puts this processor in VMX root
-  operation and resumes this function as guest 0, so it returns to MP
-  Services as usual.
-
-  No LogPrint() here. It writes to the screens through EFI protocols, which an
-  AP may not call (PI Vol. 2, "EFI_MP_SERVICES_PROTOCOL.StartupAllAPs()"). The
-  kernel reports for the AP on serial instead.
-**/
+// The kernel resumes this function as guest 0, so it returns to MP Services as
+// usual. No LogPrint() here: an AP may not call EFI protocols.
+// PI Vol. 2, "EFI_MP_SERVICES_PROTOCOL.StartupAllAPs()"
 STATIC VOID EFIAPI ApEnterKernel(
     IN OUT VOID  *Buffer
 )
@@ -25,17 +19,8 @@ STATIC VOID EFIAPI ApEnterKernel(
     EnterKernel (Entry->Cr3, Entry->Entry, Entry->StackTop, Entry->BootInfo);
 }
 
-/**
-  Enters the kernel on every AP, one at a time, through MP Services. The boot
-  processor has entered it already.
-
-  Call this once, from guest 0 on the boot processor. Each AP the kernel
-  resumes runs as guest 0, and the VMM emulates INIT and SIPI for it
-  (SDM Vol. 3C, "Restrictions on VMX Operation": VMX root operation blocks
-  INIT), so firmware that wakes idle APs with INIT-SIPI-SIPI, as distro
-  OVMF does (PcdCpuApLoopMode = 1), still reaches them, and so does the OS
-  that boots next.
-**/
+// Enters the kernel on every AP. Call it once, from guest 0 on the boot processor.
+// The VMM emulates INIT and SIPI, so firmware and the OS can still wake the APs.
 EFI_STATUS MpEnterKernel(
     IN KERNEL_ENTRY  *Entry
 )
@@ -64,13 +49,9 @@ EFI_STATUS MpEnterKernel(
         (UINT64)Enabled
     );
 
-    //
-    // SingleThread = TRUE: one AP at a time. Every AP enters the kernel on
-    // the one kernel stack, and the kernel's bring-up takes no locks. No
-    // timeout and no event, so this blocks until the last AP returns. An AP
-    // whose kernel fails halts, and then this never returns, which is what
-    // the boot should do.
-    //
+    // One AP at a time, because they share the kernel stack and bring-up takes no
+    // locks. With no timeout this never returns if an AP's kernel halts, which is
+    // what the boot should do.
     Status = Mp->StartupAllAPs (Mp, ApEnterKernel, TRUE, NULL, 0, Entry, NULL);
     if (Status == EFI_NOT_STARTED) {
         LogPrint (DEBUG_INFO, "No APs to enter the kernel on.\n");

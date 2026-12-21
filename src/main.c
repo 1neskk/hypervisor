@@ -38,8 +38,8 @@ static void init_boot_cpu(boot_info_t *boot_info, uint64_t cr3) {
     // The loader's tables, which the boot CPU's checks still read.
     uint64_t loader_cr3 = read_cr3();
 
-    // The CPUs before this one run guest 0 already, and their exit handlers
-    // may print. Held until VMLAUNCH, so this CPU's bring-up prints whole.
+    // Earlier CPUs already run guest 0 and may print from exit handlers. Held
+    // until VMLAUNCH, so this CPU's bring-up prints whole.
     console_lock();
 
     // Only the boot CPU sees false: the APs enter after it has launched.
@@ -66,8 +66,8 @@ static void init_boot_cpu(boot_info_t *boot_info, uint64_t cr3) {
         panic("[kernel] vmm_cpu_on failed");
     }
 
-    // hvboot's save area, on the firmware stack of this CPU. The firmware's
-    // identity map put it there, so its virtual address is physical.
+    // The save area is on this CPU's firmware stack, which the firmware maps 1:1,
+    // so its virtual address is physical.
     if (!hhdm_covers(caller_phys, sizeof(boot_caller_state_t))) {
         kv("[kernel] ERROR: The caller state is outside the HHDM: ", caller_phys);
         panic("[kernel] bad caller state");

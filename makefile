@@ -15,7 +15,7 @@ release_FLAGS := -DCMAKE_BUILD_TYPE=Release
 debug_FLAGS   := -DCMAKE_BUILD_TYPE=Debug
 asan_FLAGS    := -DCMAKE_BUILD_TYPE=ASan
 
-# Change this to your EDK2 clone path if you want to build the UEFI loader
+# Your EDK2 clone, for `make loader`.
 EDK2_DIR         ?= $(HOME)/sources/edk2-workspace/edk2
 LOADER_TARGET    ?= DEBUG
 LOADER_TOOLCHAIN ?= GCC

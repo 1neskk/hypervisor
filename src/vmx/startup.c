@@ -3,17 +3,17 @@
 
 icr_kind_t icr_kind(uint64_t icr) {
     uint64_t shorthand = icr & ICR_SHORTHAND_MASK;
-    // INIT and SIPI take no shorthand that includes the sender (SDM Vol. 3A,
-    // Table 11-3). The CPU decides what these values do, as on bare metal.
+    // INIT and SIPI take no shorthand that includes the sender. The CPU decides
+    // what these values do, as on bare metal. SDM Vol. 3A, Table 11-3
     if ((icr & ICR_X2APIC_RESERVED_MASK)
         || (shorthand != ICR_SHORTHAND_NONE && shorthand != ICR_SHORTHAND_OTHERS)) {
         return ICR_OTHER;
     }
     switch (icr & ICR_DELIVERY_MASK) {
     case ICR_DELIVERY_INIT:
-        // Only Pentium and P6 processors have the level de-assert INIT, which
-        // Linux still sends. SDM Vol. 3A, "Local APIC State After It Receives
-        // an INIT-Deassert IPI".
+        // Only Pentium and P6 act on the level de-assert INIT, which Linux still
+        // sends. SDM Vol. 3A, "Local APIC State After It Receives an INIT-Deassert
+        // IPI"
         return (icr & ICR_TRIGGER_LEVEL) && !(icr & ICR_LEVEL_ASSERT) ? ICR_INIT_DEASSERT : ICR_INIT;
     case ICR_DELIVERY_STARTUP:
         return ICR_SIPI;
@@ -38,10 +38,9 @@ bool icr_targets(uint64_t icr, uint32_t sender_id, uint32_t apic_id) {
     return dest == apic_id;
 }
 
-// startup_t.state. One word, so every change is one atomic step.
+// One word, so every change is one atomic step.
 enum {
-    // Runs, and no trapped INIT has reached it: an INIT exit comes from an
-    // xAPIC sender.
+    // No trapped INIT has reached it, so an INIT exit comes from an xAPIC sender.
     STATE_UNTRAPPED = 0,
     // As STATE_UNTRAPPED, but the next INIT exit is the VMM's probe.
     STATE_PROBE,
@@ -49,8 +48,8 @@ enum {
     STATE_PARKED,
     // A trapped INIT was posted, and no SIPI since.
     STATE_WAITING,
-    // Took the vector and runs. An INIT exit is a doorbell left over from an
-    // INIT it already answered: an OS that traps once stays in x2APIC mode.
+    // Took the vector and runs. An INIT exit now is a doorbell for an INIT it
+    // already answered.
     STATE_RUNNING,
     // Added to the vector of the SIPI that ended STATE_WAITING.
     STATE_VECTOR = 0x100,
@@ -62,7 +61,7 @@ static uint32_t load(const startup_t *startup) {
     return __atomic_load_n(&startup->state, __ATOMIC_ACQUIRE);
 }
 
-// Moves from one state to another, if it is still in the first.
+// Fails if a sender or the processor changed the state first.
 static bool move(startup_t *startup, uint32_t from, uint32_t to) {
     return __atomic_compare_exchange_n(&startup->state, &from, to, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
 }

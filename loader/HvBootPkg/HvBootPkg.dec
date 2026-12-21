@@ -1,9 +1,5 @@
 ## @file
-#  HvBoot package declaration file.
-#
-#  UEFI application that loads a higher-half ELF64 kernel and hands it a
-#  BOOT_INFO structure after ExitBootServices().
-#
+#  HvBoot loads a higher-half ELF64 kernel and hands it a BOOT_INFO.
 ##
 
 [Defines]
@@ -19,7 +15,5 @@
 # inherited from MdePkg
 
 [Guids]
-# nothing yet
 
 [Protocols]
-# nothing yet

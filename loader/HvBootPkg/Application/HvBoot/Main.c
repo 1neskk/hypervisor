@@ -7,13 +7,9 @@
 
 #include "HvBoot.h"
 
-/**
-  Tells whether this processor already runs under the VMM: the VMM answers
-  CPUID leaf VMM_CPUID_LEAF with its signature (BootInfo.h). Without a VMM,
-  Intel processors answer a leaf above the highest basic leaf with the data
-  of the highest basic leaf (SDM Vol. 2A, "CPUID—CPU Identification"),
-  which doesn't spell the signature.
-**/
+// The VMM answers VMM_CPUID_LEAF with its signature. Without one, Intel CPUs
+// answer with the highest basic leaf's data, which doesn't spell it.
+// SDM Vol. 2A, "CPUID—CPU Identification"
 STATIC BOOLEAN VmmRunning(
     VOID
 )
@@ -47,20 +43,15 @@ EFI_STATUS EFIAPI UefiMain(
 
     gBS->SetWatchdogTimer (0, 0, 0, NULL);
 
-    //
-    // Run a second time, for example when the boot manager comes back to
-    // this option after the next one failed, hvboot is already guest 0 and
-    // its blocks are VMM memory that guest 0 can't reach. Before
-    // LogAllocate(), which would write to the ring.
-    //
+    // The boot manager may run hvboot again after the next option fails. It is
+    // then guest 0, which can't reach the ring that LogAllocate() writes to.
     if (VmmRunning ()) {
         LogPrint (DEBUG_WARN, "Already running under the VMM; returning to the boot manager.\n");
         return EFI_ALREADY_STARTED;
     }
 
-    // First, so every message from here on reaches the ring too. Not fatal:
-    // LogPrint() still writes to serial and the screen, and the kernel just
-    // has no ring (BOOT_INFO.LogPhys == 0).
+    // First, so every message from here on reaches the ring too. Not fatal: the
+    // kernel just has no ring (BOOT_INFO.LogPhys == 0).
     Status = LogAllocate (&Log, &LogKept);
 
     LogPrint (DEBUG_INFO, "HvBoot started.\n");
@@ -68,12 +59,11 @@ EFI_STATUS EFIAPI UefiMain(
         LogPrint (DEBUG_WARN, "No log ring: %r\n", Status);
         Log = 0;
     } else {
-        // The ring's address is on screen for a reader that is not at the
-        // default (hvlog_tail.py --pa).
+        // For a reader when the ring is not at the default (hvlog_tail.py --pa).
         LogPrint (DEBUG_INFO, "Log ring at %Lx, %a.\n", Log, LogKept ? "previous run kept" : "new");
     }
 
-    // The page tables we build are 4-level only.
+    // BIT12 is LA57. The page tables hvboot builds have four levels.
     if ((AsmReadCr4 () & BIT12) != 0) {
         LogPrint (DEBUG_ERROR, "5-level paging (CR4.LA57) is enabled; unsupported.\n");
         return EFI_UNSUPPORTED;
@@ -147,11 +137,8 @@ EFI_STATUS EFIAPI UefiMain(
     LogPrint (DEBUG_INFO, "Entering the kernel at %Lx on the boot processor.\n", Entry.Entry);
     EnterKernel (Entry.Cr3, Entry.Entry, Entry.StackTop, Entry.BootInfo);
 
-    //
-    // hvboot runs as guest 0 on the boot processor from here on. Guest 0's
-    // EPT leaves out every block hvboot handed over, the log ring included,
-    // and the kernel keeps writing to the ring, so hvboot stops.
-    //
+    // hvboot runs as guest 0 from here on, and guest 0's EPT leaves out the log
+    // ring, which the kernel now owns.
     LogRingDetach ();
     LogPrint (DEBUG_INFO, "Running as guest 0 on the boot processor.\n");
 
@@ -165,13 +152,9 @@ EFI_STATUS EFIAPI UefiMain(
         return Status;
     }
 
-    //
-    // Every processor runs as guest 0. Return an error so the boot manager
-    // boots the next option in BootOrder, now under the VMM. On EFI_SUCCESS
-    // it may stop and show its menu instead (UEFI 2.10, "Boot Manager
-    // Programming"; EDK2's BdsDxe does this in BootBootOptions()). Choosing
-    // the guest from a configuration file comes later, in M5.
-    //
+    // On an error, the boot manager starts the next option in BootOrder, now under
+    // the VMM. On EFI_SUCCESS it may show its menu instead.
+    // UEFI 2.10, "Boot Manager Programming"
     LogPrint (DEBUG_INFO, "Every processor runs as guest 0. Returning to the boot manager for the next boot option.\n");
     return EFI_NOT_STARTED;
 }

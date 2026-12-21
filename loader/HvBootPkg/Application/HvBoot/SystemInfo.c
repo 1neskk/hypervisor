@@ -9,11 +9,7 @@
 
 #include "HvBoot.h"
 
-/**
-  Describes the current GOP mode's linear framebuffer.
-
-  @retval EFI_UNSUPPORTED  The mode has no linear framebuffer (PixelBltOnly).
-**/
+// EFI_UNSUPPORTED when the mode has no linear framebuffer (PixelBltOnly).
 EFI_STATUS CollectFramebuffer(
     OUT BOOT_FRAMEBUFFER  *Framebuffer
 )
@@ -84,9 +80,7 @@ EFI_STATUS CollectFramebuffer(
     return EFI_SUCCESS;
 }
 
-/**
-  Returns the physical address of the ACPI RSDP (2.0+ preferred), or 0.
-**/
+// Prefers the ACPI 2.0+ RSDP. Returns 0 if there is none.
 UINT64 FindRsdp(
     VOID
 )

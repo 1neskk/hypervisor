@@ -1,12 +1,11 @@
 #include "acpi/dmar.h"
 #include "mm/page.h"
 
-// The width the Host Address Width byte describes is the byte + 1, so 63 is
-// the largest that fits a 64-bit address.
+// The field holds the width minus 1, so 63 is the largest that fits 64 bits.
 #define DMAR_MAX_HAW_FIELD 63
 
-// The shortest each structure type may be. A later revision may grow a
-// structure, so longer is fine; a reserved type only needs its header.
+// Later revisions may grow a structure, so longer is fine. A reserved type only
+// needs its header.
 static uint16_t min_length(uint16_t type) {
     switch (type) {
     case DMAR_TYPE_DRHD: return sizeof(dmar_drhd_t);
@@ -20,8 +19,7 @@ static uint16_t min_length(uint16_t type) {
     }
 }
 
-// Where the device scope entries start in the two types whose scopes the VMM
-// keeps. The other types' scopes are skipped with the structure.
+// Only for the two types whose scopes the VMM keeps, DRHD and RMRR.
 static size_t scope_offset(uint16_t type) {
     return type == DMAR_TYPE_DRHD ? sizeof(dmar_drhd_t) : sizeof(dmar_rmrr_header_t);
 }
@@ -34,22 +32,20 @@ static uint64_t drhd_reg_size(const dmar_drhd_t *drhd) {
     return PAGE_SIZE << (drhd->size & DMAR_DRHD_SIZE_MASK);
 }
 
-// The window must also end at or below 2^64.
 static bool drhd_ok(const dmar_drhd_t *drhd) {
     return drhd->reg_base != 0 && (drhd->reg_base & PAGE_MASK) == 0
            && drhd->reg_base <= UINT64_MAX - drhd_reg_size(drhd);
 }
 
-// A base on a 4 KiB boundary and a limit on the last byte of one make the size
-// a multiple of 4 KiB, and limit >= base then means limit > base, as VT-d
-// requires. Base 0 with limit 2^64 - 1 is 2^64 bytes, which no size holds.
+// VT-d requires whole 4 KiB pages and limit > base. Base 0 with limit 2^64 - 1
+// is rejected too, because its size overflows 64 bits.
 static bool rmrr_ok(const dmar_rmrr_header_t *rmrr) {
     return (rmrr->base & PAGE_MASK) == 0 && (rmrr->limit & PAGE_MASK) == PAGE_MASK && rmrr->limit >= rmrr->base
            && !(rmrr->base == 0 && rmrr->limit == UINT64_MAX);
 }
 
-// Checks that a DRHD's or an RMRR's scope entries tile the rest of it exactly,
-// each 6 + 2n bytes with n >= 1. The minimum keeps a length of 0 from looping.
+// The scope entries must tile the rest of the structure exactly, each 6 + 2n
+// bytes with n >= 1. That minimum keeps a length of 0 from looping.
 static bool scopes_ok(const dmar_entry_t *entry) {
     const uint8_t *next = (const uint8_t *)entry + scope_offset(entry->type);
     const uint8_t *end = (const uint8_t *)entry + entry->length;
@@ -69,9 +65,8 @@ static bool scopes_ok(const dmar_entry_t *entry) {
     return true;
 }
 
-// Checks that the structures tile the table exactly, each at least as long as
-// its type needs, and the fields of the ones the VMM keeps. Everything below
-// walks the table only after this passed.
+// The structures must tile the table exactly. Everything below walks the table
+// only after this passed.
 static kstatus_t check_structures(const acpi_dmar_t *dmar) {
     const uint8_t *next = (const uint8_t *)dmar + sizeof(acpi_dmar_t);
     const uint8_t *end = (const uint8_t *)dmar + dmar->header.length;
@@ -111,7 +106,6 @@ typedef struct {
     const uint8_t *end;
 } dmar_iter_t;
 
-// The next structure, or null past the last one.
 static const dmar_entry_t *iter_next(dmar_iter_t *iter) {
     if (iter->next >= iter->end) {
         return nullptr;
@@ -121,8 +115,8 @@ static const dmar_entry_t *iter_next(dmar_iter_t *iter) {
     return entry;
 }
 
-// Copies a DRHD's or an RMRR's scope entries to scopes from index *count on,
-// as far as cap allows, and counts every one of them in *count.
+// Copies the entry's scopes to scopes from index *count on, as far as cap
+// allows, and counts every one of them in *count.
 static kstatus_t read_scopes(const dmar_entry_t *entry, dmar_scope_t *scopes, size_t cap, uint32_t *count) {
     dmar_iter_t iter = {
         .next = (const uint8_t *)entry + scope_offset(entry->type),

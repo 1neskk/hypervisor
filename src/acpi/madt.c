@@ -1,8 +1,7 @@
 #include "acpi/madt.h"
 
-// The shortest each structure type this parser reads may be. A later ACPI
-// revision may grow a structure, so longer is fine; a type it doesn't read
-// only needs its two-byte header.
+// Later revisions may grow a structure, so longer is fine. A type this parser
+// doesn't read only needs its header.
 static uint8_t min_length(uint8_t type) {
     switch (type) {
     case MADT_TYPE_LOCAL_APIC:          return sizeof(madt_local_apic_t);
@@ -17,8 +16,8 @@ static uint8_t min_length(uint8_t type) {
     }
 }
 
-// Checks that the structures tile the table exactly, each at least as long as
-// its type needs. Everything below walks the table only after this passed.
+// The structures must tile the table exactly. Everything below walks the table
+// only after this passed.
 static kstatus_t check_entries(const acpi_madt_t *madt) {
     const uint8_t *next = (const uint8_t *)madt + sizeof(acpi_madt_t);
     const uint8_t *end = (const uint8_t *)madt + madt->header.length;
@@ -48,7 +47,6 @@ static madt_iter_t iter_begin(const acpi_madt_t *madt) {
     return (madt_iter_t){.next = base + sizeof(acpi_madt_t), .end = base + madt->header.length};
 }
 
-// The next structure, or null past the last one.
 static const madt_entry_t *iter_next(madt_iter_t *iter) {
     if (iter->next >= iter->end) {
         return nullptr;
@@ -58,7 +56,7 @@ static const madt_entry_t *iter_next(madt_iter_t *iter) {
     return entry;
 }
 
-// A Local APIC or Local x2APIC structure, reduced to what they share.
+// What a Local APIC and a Local x2APIC structure share.
 typedef struct {
     uint32_t apic_id;
     uint32_t uid;
@@ -87,8 +85,7 @@ typedef enum {
     CPU_SHADOWED, // an x2APIC entry below 255 in a table that has Local APIC processors
 } cpu_class_t;
 
-// Everything about one processor entry except whether an earlier entry
-// already lists the same APIC ID.
+// Judges the entry alone. listed_before() finds duplicate APIC IDs.
 static cpu_class_t classify(const cpu_entry_t *cpu, uint8_t madt_revision, bool lapic_cpus) {
     if (!(cpu->flags & MADT_LAPIC_ENABLED)) {
         bool online_capable = madt_revision >= MADT_REVISION_ONLINE_CAPABLE
@@ -104,8 +101,7 @@ static cpu_class_t classify(const cpu_entry_t *cpu, uint8_t madt_revision, bool 
     return CPU_USABLE;
 }
 
-// True when the MADT lists at least one usable processor in a Local APIC
-// structure.
+// True when a Local APIC structure lists at least one usable processor.
 static bool has_lapic_cpus(const acpi_madt_t *madt) {
     madt_iter_t iter = iter_begin(madt);
     for (const madt_entry_t *entry; (entry = iter_next(&iter));) {
@@ -118,9 +114,8 @@ static bool has_lapic_cpus(const acpi_madt_t *madt) {
     return false;
 }
 
-// True when a structure before `before` lists a usable processor with this
-// APIC ID. Quadratic over the table, which holds a few hundred structures at
-// most, and it needs no memory.
+// Quadratic over the table, but it holds a few hundred structures at most and
+// this needs no memory.
 static bool listed_before(const acpi_madt_t *madt, const madt_entry_t *before, uint32_t apic_id,
                           bool lapic_cpus) {
     madt_iter_t iter = iter_begin(madt);
