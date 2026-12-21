@@ -67,6 +67,7 @@ add_executable(kernel
   src/X64/long_mode.asm
   src/arch/mtrr.c
   src/vmx/caps.c
+  src/vmx/emulate.c
   src/vmx/ept.c
   src/vmx/vmm.c
 )

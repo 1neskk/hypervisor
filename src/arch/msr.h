@@ -8,9 +8,41 @@
 #define IA32_FEATURE_CONTROL_VMXON_IN_SMX      (1ull << 1)
 #define IA32_FEATURE_CONTROL_VMXON_OUTSIDE_SMX (1ull << 2)
 
-// The full 64-bit GS base, which a selector load into GS can't set (SDM Vol. 3A,
-// "Segment Loading Instructions in IA-32e Mode"). Every CPU that runs in 64-bit
-// mode has it. Index from SDM Vol. 4, "Model-Specific Registers (MSRs)".
+#define IA32_SYSENTER_CS  0x174u
+#define IA32_SYSENTER_ESP 0x175u
+#define IA32_SYSENTER_EIP 0x176u
+#define IA32_DEBUGCTL     0x1D9u
+#define IA32_PAT          0x277u
+
+// IA32_PAT after power-up or reset: WB, WT, UC-, UC, repeated.
+// SDM Vol. 3A, "IA32_PAT MSR".
+#define IA32_PAT_RESET_VALUE 0x0007040600070406ull
+
+// Each byte of IA32_PAT holds a memory type: 0 (UC), 1 (WC), 4 (WT), 5 (WP),
+// 6 (WB) or 7 (UC-). Bit n of IA32_PAT_VALID_TYPES is set when type n is valid.
+#define IA32_PAT_ENTRIES     8
+#define IA32_PAT_ENTRY_BITS  8
+#define IA32_PAT_TYPE_MASK   0x7u // bits 7:3 of each entry are reserved
+#define IA32_PAT_VALID_TYPES 0xF3u
+
+// IA32_DEBUGCTL bits on Intel Core processors, the i7-12700K among them:
+// 63:16 and 5:3 are reserved. SDM Vol. 3B, "IA32_DEBUGCTL MSR".
+#define IA32_DEBUGCTL_BTF           (1ull << 1) // TF single-steps branches, not instructions
+#define IA32_DEBUGCTL_RESERVED_MASK 0xFFFFFFFFFFFF0038ull
+
+// IA32_EFER. SDM Vol. 3A, "Extended Feature Enable Register".
+#define IA32_EFER     0xC0000080u
+#define IA32_EFER_SCE (1ull << 0)
+#define IA32_EFER_LME (1ull << 8)  // IA-32e mode enable; takes effect when paging turns on
+#define IA32_EFER_LMA (1ull << 10) // IA-32e mode active, set by the CPU
+#define IA32_EFER_NXE (1ull << 11)
+#define IA32_EFER_RESERVED_MASK 0xFFFFFFFFFFFFF2FEull // everything but SCE, LME, LMA and NXE, on Intel
+
+// The full 64-bit FS and GS bases, which a selector load into FS or GS can't
+// set (SDM Vol. 3A, "Segment Loading Instructions in IA-32e Mode"). Every CPU
+// that runs in 64-bit mode has them. Indices from SDM Vol. 4, "Model-Specific
+// Registers (MSRs)".
+#define IA32_FS_BASE 0xC0000100u
 #define IA32_GS_BASE 0xC0000101u
 
 // Reads one MSR. The kernel passes rdmsr(); host tests of code that reads MSRs
