@@ -1,6 +1,7 @@
 #include "kernel.h"
 #include "arch/mmu.h"
-#include "arch/percpu.h"
+#include "console.h"
+#include "mm/hhdm.h"
 #include "panic.h"
 #include "serial.h"
 #include "vmx/vmm.h"
@@ -33,12 +34,15 @@ static void init_boot_cpu(boot_info_t *boot_info, uint64_t cr3) {
     }
 }
 
-void kmain(boot_info_t *boot_info) {
-    // The loader's tables. The return address is in loader code that only
-    // they map, so they go back into CR3 before the return.
+[[noreturn]] void kmain(boot_info_t *boot_info, uint64_t caller_phys) {
+    // The loader's tables, which the boot CPU's checks still read.
     uint64_t loader_cr3 = read_cr3();
 
-    // Only the boot CPU sees false: the APs enter after it has returned.
+    // The CPUs before this one run guest 0 already, and their exit handlers
+    // may print. Held until VMLAUNCH, so this CPU's bring-up prints whole.
+    console_lock();
+
+    // Only the boot CPU sees false: the APs enter after it has launched.
     static bool kernel_ready;
     kstatus_t status;
     if (!kernel_ready) {
@@ -62,24 +66,15 @@ void kmain(boot_info_t *boot_info) {
         panic("[kernel] vmm_cpu_on failed");
     }
 
-    // The last CPU in reports for all of them, so SUCCESS is the boot's last
-    // kernel line.
-    uint32_t in_root = 0;
-    for (uint32_t i = 0; i < percpu_count(); i++) {
-        in_root += percpu_get(i)->vmxon_phys != 0;
+    // hvboot's save area, on the firmware stack of this CPU. The firmware's
+    // identity map put it there, so its virtual address is physical.
+    if (!hhdm_covers(caller_phys, sizeof(boot_caller_state_t))) {
+        kv("[kernel] ERROR: The caller state is outside the HHDM: ", caller_phys);
+        panic("[kernel] bad caller state");
     }
-    if (in_root == percpu_count()) {
-        puts("[vmx] ");
-        putdec(in_root);
-        puts(" of ");
-        putdec(percpu_count());
-        puts(" processors in VMX root operation.\n");
-        puts("[kernel] SUCCESS: Kernel initialized successfully.\n");
-    }
-
-    // Back to the firmware, which runs on in VMX root operation, with
-    // interrupts on again once the loader restores RFLAGS. The VMM keeps
-    // interrupts off in VMX root, so this is a known, temporary state: VMLAUNCH
-    // replaces this return once the firmware can run as guest 0.
-    write_cr3(loader_cr3);
+    status = vmm_cpu_launch(phys_to_virt(caller_phys));
+    puts("[kernel] ERROR: Could not launch guest 0: ");
+    puts(kstatus_str(status));
+    puts("\n");
+    panic("[kernel] vmm_cpu_launch failed");
 }

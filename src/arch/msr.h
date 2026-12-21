@@ -1,7 +1,18 @@
 #ifndef ARCH_MSR_H
 #define ARCH_MSR_H
 
+#include <stdbool.h>
 #include <stdint.h>
+
+// SDM Vol. 3A, "Local APIC Status and Location" and "Detecting and Enabling
+// x2APIC Mode".
+#define IA32_APIC_BASE           0x01Bu
+#define IA32_APIC_BASE_EXTD      (1ull << 10) // x2APIC mode
+#define IA32_APIC_BASE_ADDR_MASK 0x000FFFFFFFFFF000ull // the xAPIC's register page
+
+// The x2APIC's Interrupt Command Register. Its fields are in arch/apic.h.
+// SDM Vol. 3A, "x2APIC Register Address Space".
+#define IA32_X2APIC_ICR 0x830u
 
 #define IA32_FEATURE_CONTROL                   0x03Au
 #define IA32_FEATURE_CONTROL_LOCK              (1ull << 0)
@@ -64,5 +75,13 @@ static inline void wrmsr(uint32_t msr, uint64_t value) {
     uint32_t hi = (uint32_t)(value >> 32);
     __asm__ volatile("wrmsr" : : "c"(msr), "a"(lo), "d"(hi) : "memory", "cc");
 }
+
+// Writes to it, and returns false if the CPU raises #GP on the value. For values
+// the VMM doesn't choose. wrmsr_checked.asm.
+bool wrmsr_checked(uint32_t msr, uint64_t value);
+
+// The WRMSR inside it, and where exception_dispatch() resumes when that faults.
+extern const uint8_t wrmsr_checked_insn[];
+extern const uint8_t wrmsr_checked_fault[];
 
 #endif // ARCH_MSR_H

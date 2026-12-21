@@ -217,6 +217,10 @@ EFI_STATUS LogAllocate(
     OUT BOOLEAN               *Kept
 );
 
+VOID LogRingDetach(
+    VOID
+);
+
 VOID EFIAPI LogPrint(
     IN UINTN        Level,
     IN CONST CHAR8  *Format,

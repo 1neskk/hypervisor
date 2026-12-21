@@ -2,6 +2,9 @@
 #include "arch/cr.h"
 #include "arch/idt.h"
 #include "arch/mmu.h"
+#include "arch/msr.h"
+#include "arch/percpu.h"
+#include "console.h"
 #include "panic.h"
 #include "serial.h"
 
@@ -112,6 +115,26 @@ void exception_dispatch(exception_frame_t *frame) {
     uint64_t cr2 = read_cr2();
     uint64_t vector = frame->vector;
 
+    // Once guest 0 runs on this CPU, NMIs go straight to the guest's IDT in
+    // VMX non-root operation (the VMM sets no NMI exiting). One that arrives
+    // while the CPU is in an exit handler lands here instead, and belongs to
+    // the guest: the exit handler injects it before it resumes the guest
+    // (exit.c). Before the launch, an NMI is a debug request and gets the
+    // report below. GS base points at this CPU's area whenever this IDT is
+    // loaded, so this_cpu() is safe here.
+    if (vector == VECTOR_NMI && __atomic_load_n(&this_cpu()->guest_launched, __ATOMIC_RELAXED)) {
+        __atomic_store_n(&this_cpu()->nmi_pending, true, __ATOMIC_RELAXED);
+        return;
+    }
+
+    // wrmsr_checked() expects this one and reports it to its caller.
+    if (vector == VECTOR_GP && frame->rip == (uint64_t)wrmsr_checked_insn) {
+        frame->rip = (uint64_t)wrmsr_checked_fault;
+        return;
+    }
+
+    console_lock();
+
     puts("\n[exception] ");
     puts(vector < EXCEPTION_VECTORS && exception_names[vector] ? exception_names[vector]
                                                                : "reserved vector");
@@ -169,5 +192,6 @@ void exception_dispatch(exception_frame_t *frame) {
     }
 
     puts("[exception] halting\n");
+    console_release();
     halt_forever();
 }

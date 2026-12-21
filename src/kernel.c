@@ -144,7 +144,7 @@ kstatus_t kernel_init(boot_info_t *boot_info, uint64_t rsp, uint64_t cr3) {
         return status;
     }
 
-    status = vmm_init();
+    status = vmm_init(boot_info);
     if (kstatus_failed(status)) {
         return status;
     }

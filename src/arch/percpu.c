@@ -102,6 +102,7 @@ kstatus_t percpu_init_boot(void) {
         puts("[percpu] ERROR: Could not prepare the boot CPU's area.\n");
         return status;
     }
+    cpu->boot_cpu = true;
     percpu_load(cpu);
 
     status = percpu_check_loaded(cpu);

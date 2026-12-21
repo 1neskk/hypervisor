@@ -45,6 +45,7 @@ add_host_test(test_ept test_ept.c ${KERNEL_SRC}/vmx/ept.c ${KERNEL_SRC}/arch/mtr
 add_host_test(test_heap test_heap.c ${KERNEL_SRC}/mm/heap.c)
 add_host_test(test_hvlog test_hvlog.c ${KERNEL_SRC}/log/hvlog.c)
 add_host_test(test_vmx_caps test_vmx_caps.c ${KERNEL_SRC}/vmx/caps.c)
+add_host_test(test_vmx_startup test_vmx_startup.c ${KERNEL_SRC}/vmx/startup.c)
 add_host_test(test_vmx_emulate test_vmx_emulate.c ${KERNEL_SRC}/vmx/emulate.c)
 add_host_test(test_vmx_entry_check test_vmx_entry_check.c ${KERNEL_SRC}/vmx/entry_check.c ${KERNEL_SRC}/vmx/caps.c ${KERNEL_SRC}/vmx/emulate.c)
 add_host_test(test_acpi_tables test_acpi_tables.c ${KERNEL_SRC}/acpi/tables.c)

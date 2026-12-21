@@ -1,10 +1,12 @@
 # Dual-OS hypervisor
 
 A thin Intel VT-x type-1 hypervisor for a single PC. Windows 11 is guest 0. The loader
-virtualizes every core in place and chain-loads Windows Boot Manager, so Windows boots
-through the real UEFI firmware. Windows sees the real machine, minus the memory
-reserved for the VMM and Linux, the IOMMU, the HPET and Linux's devices. Arch Linux is guest 1. The VMM boots its kernel directly,
-with VMM-built ACPI tables and an e820 map that covers only Linux's share of RAM.
+virtualizes every core in place and hands control back to the firmware's boot manager,
+which starts Windows Boot Manager, so Windows boots through the real UEFI firmware.
+Windows sees the real machine, minus the memory reserved for the VMM and Linux, the
+IOMMU, the HPET and Linux's devices. Arch Linux is guest 1. The VMM boots its kernel
+directly, with VMM-built ACPI tables and an e820 map that covers only Linux's share of
+RAM.
 
 A focus switch is a gang world switch. vCPU n of each guest always runs on hardware
 thread n, and every hardware thread swaps guests behind a barrier. The frozen guest's
@@ -19,16 +21,21 @@ design, with the goals, non-goals, invariants, risks and milestone plan.
 
 ## Status
 
-The project is early-stage and **not yet usable as a hypervisor**. It has no VMCS, EPT
-or device passthrough yet. The kernel boots from the UEFI loader, programs the UART,
-loads the boot CPU's own GDT, TSS and IST stacks, and installs the IDT. It brings up
-the frame allocator, page tables and heap over the loader-reserved memory pool. It
-reads the ACPI MADT, FADT, MCFG and DMAR, prepares a per-CPU area for every processor,
-and reports the CPU's VMX capabilities over serial. The loader keeps boot services
-running and enters the kernel on every processor through MP Services, and each processor
-runs VMXON. The loader then halts, since there is no guest to launch yet. M1 and M2 have
-run on the target machine as well as in QEMU. VMXON on every core has run only in QEMU. The milestone plan and each milestone's exit test are
-under Roadmap in the architecture doc.
+The project is early-stage and **not yet usable as a hypervisor**. It runs one guest and
+has no VT-d, world switch or device passthrough yet. The kernel boots from the UEFI
+loader, programs the UART, loads the boot CPU's own GDT, TSS and IST stacks, and
+installs the IDT. It brings up the frame allocator, page tables and heap over the
+loader-reserved memory pool. It reads the ACPI MADT, FADT, MCFG and DMAR, prepares a
+per-CPU area for every processor, and reports the CPU's VMX capabilities over serial.
+The loader keeps boot services running and enters the kernel on every processor through
+MP Services. Each processor runs VMXON and resumes the loader as guest 0 under an
+identity EPT that leaves out the VMM's memory. The VMM traps the IPIs an OS sends in
+x2APIC mode and emulates INIT and SIPI, so the OS starts its processors the usual way.
+The loader then returns to the firmware's boot manager, which boots the next boot option
+as guest 0. M1 and M2 have run on the target machine as well as in QEMU. Arch boots
+through GRUB under the VMM with all 20 CPUs, in QEMU and on the target. Windows has not
+booted under it yet. The milestone plan and each milestone's exit test are under Roadmap
+in the architecture doc.
 
 Done:
 
@@ -47,13 +54,16 @@ Done:
 - [x] Reserved memory and VMXON on every core: the loader keeps boot services running,
       enters the kernel on each processor through MP Services, and checks that the
       firmware's memory map still reserves everything the VMM owns
+- [x] VMCS and VMLAUNCH back into the firmware, identity EPT and INIT/SIPI, in M3,
+      with an in-tree VM-entry checker; Arch runs on all 20 CPUs of the target
 - [x] Host unit tests for the allocator, page tables, heap, HHDM, IDT, log ring, VMX
-      decoder and ACPI parsers, with all four ACPI parsers also checked against the
-      target's real tables
+      decoder, VM-entry checker, processor start-up, CPUID and CR0 emulation, MTRRs,
+      EPT builder, XCR0 rules and ACPI parsers, with all four ACPI parsers also checked
+      against the target's real tables
 
 Next:
 
-- [ ] VMCS and VMLAUNCH back into the firmware, identity EPT and INIT/SIPI, in M3
+- [ ] The rest of M3's exit test: Windows boots under the VMM and runs a game
 - [ ] VT-d, world switch and dGPU handoff, in M4 to M7
 - [ ] An optional GOP framebuffer console
 
@@ -131,7 +141,8 @@ qemu-system-x86_64 \
 - Add `-s -S` to wait for gdb on port 1234.
 - QEMU's software CPU, TCG, has no VMX. Everything from VMXON on needs `-accel kvm
   -cpu host` on a host with nested virtualization enabled. Nested virtualization is on
-  when `/sys/module/kvm_intel/parameters/nested` reads `Y`.
+  when `/sys/module/kvm_intel/parameters/nested` reads `Y`. A Linux that runs under this
+  VMM has no VMX, so it can't run these boots.
 - For VT-d work, add `-machine q35,kernel-irqchip=split -device intel-iommu,intremap=on`.
 - For SMP work, add `-smp 4` or more.
 
@@ -161,6 +172,10 @@ The `asan` kernel preset links a small in-kernel sanitizer runtime, in
 
 ## Debugging
 
+- **Is this OS under the VMM?** Run `cpuid -1 -l 0x40000000`. Under the VMM it prints
+  `hypervisor_id (0x40000000) = "ElfKernelVMM"`. The VMM leaves the hypervisor-present
+  bit clear so that the OS sees bare metal, so `systemd-detect-virt`, `lscpu` and a plain
+  `cpuid` report no hypervisor.
 - **Serial.** The kernel logs to COM1 with `[subsystem]` prefixes. The target board has
   no COM header, so serial output is only readable in QEMU.
 - **RAM log ring.** The loader and the kernel also append every log byte to a ring that
@@ -169,7 +184,8 @@ The `asan` kernel preset links a small in-kernel sanitizer runtime, in
   which needs `leechcorepyc`. Reading the ring needs nothing from the hung machine, so
   the log is still readable after a hang. `--prev` includes the previous run's tail.
   `--nmi` makes a hung kernel print its exception report, with RIP and the registers,
-  into the ring before it halts.
+  into the ring before it halts. Once the boot processor runs guest 0, the NMI goes to
+  the guest instead, since NMIs don't exit.
 - **Bochs.** It emulates VMX, including EPT, and names the VM-entry check that failed.
   That makes it the fastest way to find the cause of "VM entry failed: invalid guest
   state".
@@ -181,7 +197,8 @@ The `asan` kernel preset links a small in-kernel sanitizer runtime, in
 
 ```
 src/                  the VMM, today the kernel that becomes it, in C23 and NASM
-  main.c              kmain: UART init, .init_array constructors, kernel_init
+  main.c              kmain: init on the first call, then VMXON and guest 0 on each CPU
+  console.[ch]        lock that keeps serial output from several CPUs apart
   kernel.[ch]         boot_info checks, then each subsystem's init in order
   panic.[ch]          panic() and halt_forever()
   boot_info.h         ABI between the loader and the kernel, versioned
@@ -189,10 +206,10 @@ src/                  the VMM, today the kernel that becomes it, in C23 and NASM
   serial.h            polled 16550 UART on COM1
   mem.[ch]            memcpy, memmove, memset, memcmp
   X64/*.asm           GDT/TSS loading, EFER check
-  arch/               IDT, exception reports, per-CPU areas, CPUID/MSR/MMU wrappers
+  arch/               IDT, exception reports, per-CPU areas, CPUID/MSR/MMU wrappers, MTRRs, reset
   acpi/               ACPI table walk; MADT, FADT, MCFG and DMAR parsers
   mm/                 frame allocator, page tables, heap, HHDM, PMM
-  vmx/                VMX capability detection, VMCS field encodings, VMXON
+  vmx/                VMX capabilities, VMXON, guest 0's VMCS and EPT, exit handlers, entry checker
   log/                RAM log ring, a debug log that survives crashes
   sanitizers/         in-kernel KASAN and UBSan runtime, asan preset only
 loader/HvBootPkg/     EDK2 package for hvboot.efi, the UEFI loader

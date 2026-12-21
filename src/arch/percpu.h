@@ -1,6 +1,7 @@
 #ifndef ARCH_PERCPU_H
 #define ARCH_PERCPU_H
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 #include "acpi/acpi.h"
@@ -8,6 +9,7 @@
 #include "mm/heap.h"
 #include "mm/page.h"
 #include "status.h"
+#include "vmx/startup.h"
 
 // Each processor's own GDT, TSS and IST stacks, plus who it is, in one
 // page-aligned area that its GS base points at.
@@ -19,11 +21,12 @@
 // each needs its own TSS anyway: the TSS holds the IST pointers, and two CPUs
 // taking an NMI at once must not share a stack.
 //
-// From M3 these are each CPU's VMCS host state: HOST_GS_BASE is the area,
-// HOST_TR_BASE its TSS and HOST_GDTR_BASE its GDT, so a VM exit lands on the
-// right CPU's state (SDM Vol. 3C, "Host-State Area").
+// They are each CPU's VMCS host state: HOST_GS_BASE is the area, HOST_TR_BASE
+// its TSS, HOST_GDTR_BASE its GDT and HOST_RSP the top of its host stack, so a
+// VM exit lands on the right CPU's state (SDM Vol. 3C, "Host-State Area").
 
-#define IST_STACK_SIZE 0x4000
+#define IST_STACK_SIZE  0x4000
+#define HOST_STACK_SIZE 0x4000
 
 typedef struct percpu {
     struct percpu *self; // GS:0 reads it back, so this_cpu() is one mov
@@ -32,9 +35,29 @@ typedef struct percpu {
     // percpu_init() ran; 0 on the boot CPU until then.
     uint32_t index;
     uint32_t apic_id;
+    bool boot_cpu; // the CPU the firmware booted on, the bootstrap processor
     // Physical address of this CPU's VMXON region, nonzero once the CPU is in
     // VMX root operation (vmm_cpu_on()).
     uint64_t vmxon_phys;
+    // Physical address of this CPU's VMCS, current on it from vmm_cpu_launch()
+    // on. It runs guest 0's vCPU numbered `index`.
+    uint64_t vmcs_phys;
+    // Set just before VMLAUNCH. From then on, an NMI that reaches the VMM's IDT
+    // arrived in VMX root operation and belongs to the guest, and INIT causes a
+    // VM exit. Other CPUs read it, so only through __atomic builtins.
+    bool guest_launched;
+    // An NMI arrived in VMX root operation and waits for the exit handler to
+    // inject it into the guest. Written from the NMI handler, so only through
+    // __atomic builtins.
+    bool nmi_pending;
+    // Where this CPU is between a guest's INIT and SIPI. Senders write it from
+    // other CPUs, through the functions in vmx/startup.h.
+    startup_t startup;
+    // The TSC when a sender last posted an INIT here, for the start-up report.
+    uint64_t init_tsc;
+    // The guest RIP this CPU launched at, from an AP's launch to its first VM
+    // exit, and 0 otherwise. See send_init_probe() in vmm.c.
+    uint64_t probe_rip;
     gdt_t gdt;
     tss64_t tss;
     // IST stacks, top of each in the TSS. There are no guard pages: the HHDM
@@ -42,6 +65,8 @@ typedef struct percpu {
     alignas(PAGE_SIZE) uint8_t ist_df[IST_STACK_SIZE];
     uint8_t ist_nmi[IST_STACK_SIZE];
     uint8_t ist_mc[IST_STACK_SIZE];
+    // The stack every VM exit on this CPU starts on: VMCS_HOST_RSP is its top.
+    alignas(16) uint8_t host_stack[HOST_STACK_SIZE];
 } percpu_t;
 
 _Static_assert(offsetof(percpu_t, self) == 0, "this_cpu() reads the area from GS:0");

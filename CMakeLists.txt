@@ -44,6 +44,7 @@ set(LINKER_SCRIPT ${CMAKE_CURRENT_SOURCE_DIR}/link.ld)
 
 add_executable(kernel
   src/main.c
+  src/console.c
   src/kernel.c
   src/mem.c
   src/panic.c
@@ -59,10 +60,13 @@ add_executable(kernel
   src/mm/pmm.c
   src/mm/pagetable.c
   src/mm/heap.c
+  src/arch/apic.c
   src/arch/idt.c
   src/arch/exception.c
   src/arch/exception_entry.asm
   src/arch/percpu.c
+  src/arch/reset.c
+  src/arch/wrmsr_checked.asm
   src/X64/global_descriptor_table.asm
   src/X64/long_mode.asm
   src/arch/mtrr.c
@@ -70,6 +74,9 @@ add_executable(kernel
   src/vmx/emulate.c
   src/vmx/entry_check.c
   src/vmx/ept.c
+  src/vmx/exit.c
+  src/vmx/exit_entry.asm
+  src/vmx/startup.c
   src/vmx/vmm.c
 )
 

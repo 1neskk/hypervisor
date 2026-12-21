@@ -100,8 +100,21 @@ EFI_STATUS LogAllocate(
 }
 
 /**
+  Stops writing to the log ring. Once the boot processor runs as guest 0, the
+  ring is VMM memory, which guest 0's EPT leaves out, and the kernel owns it.
+  Messages after this go to serial and the screens only.
+**/
+VOID LogRingDetach(
+    VOID
+)
+{
+    mLog = NULL;
+    mLogData = NULL;
+}
+
+/**
   Appends Length bytes of Text to the log ring. A no-op until LogAllocate()
-  succeeds. Calls no boot service.
+  succeeds and after LogRingDetach(). Calls no boot service.
 **/
 STATIC VOID LogRingWrite(
     IN CONST CHAR8  *Text,
@@ -270,7 +283,8 @@ STATIC UINTN LogFormat(
 /**
   Logs one message to every place hvboot's output can be read:
 
-    - the log ring, once LogAllocate() has succeeded;
+    - the log ring, once LogAllocate() has succeeded and until
+      LogRingDetach();
     - serial (COM1), through DEBUG(): DEBUG builds only, filtered by
       PcdDebugPrintErrorLevel;
     - the screens (LogScreenFind()).

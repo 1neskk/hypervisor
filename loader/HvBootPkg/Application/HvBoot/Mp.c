@@ -8,7 +8,8 @@
 
 /**
   Runs on each AP: enters the kernel, which puts this processor in VMX root
-  operation and returns.
+  operation and resumes this function as guest 0, so it returns to MP
+  Services as usual.
 
   No LogPrint() here. It writes to the screens through EFI protocols, which an
   AP may not call (PI Vol. 2, "EFI_MP_SERVICES_PROTOCOL.StartupAllAPs()"). The
@@ -28,12 +29,12 @@ STATIC VOID EFIAPI ApEnterKernel(
   Enters the kernel on every AP, one at a time, through MP Services. The boot
   processor has entered it already.
 
-  Call this once. Each AP the kernel returns from is in VMX root operation,
-  which blocks INIT (SDM Vol. 3C, "Restrictions on VMX Operation"). Firmware
-  whose APs idle in a HLT loop, as distro OVMF's do (PcdCpuApLoopMode = 1),
-  wakes them with INIT-SIPI-SIPI, so a second StartupAllAPs() would wait
-  forever on the first AP. ExitBootServices() wakes them the same way, to
-  park them, so hvboot never calls it either.
+  Call this once, from guest 0 on the boot processor. Each AP the kernel
+  resumes runs as guest 0, and the VMM emulates INIT and SIPI for it
+  (SDM Vol. 3C, "Restrictions on VMX Operation": VMX root operation blocks
+  INIT), so firmware that wakes idle APs with INIT-SIPI-SIPI, as distro
+  OVMF does (PcdCpuApLoopMode = 1), still reaches them, and so does the OS
+  that boots next.
 **/
 EFI_STATUS MpEnterKernel(
     IN KERNEL_ENTRY  *Entry
@@ -64,11 +65,11 @@ EFI_STATUS MpEnterKernel(
     );
 
     //
-    // SingleThread = TRUE: one AP at a time. Every AP runs on the one kernel
-    // stack, and the kernel takes no locks: its frame allocator and serial
-    // port assume one CPU at a time. No timeout and no event, so this blocks
-    // until the last AP returns. An AP whose kernel fails halts, and then
-    // this never returns, which is what the boot should do.
+    // SingleThread = TRUE: one AP at a time. Every AP enters the kernel on
+    // the one kernel stack, and the kernel's bring-up takes no locks. No
+    // timeout and no event, so this blocks until the last AP returns. An AP
+    // whose kernel fails halts, and then this never returns, which is what
+    // the boot should do.
     //
     Status = Mp->StartupAllAPs (Mp, ApEnterKernel, TRUE, NULL, 0, Entry, NULL);
     if (Status == EFI_NOT_STARTED) {
@@ -81,6 +82,6 @@ EFI_STATUS MpEnterKernel(
         return Status;
     }
 
-    LogPrint (DEBUG_INFO, "The kernel returned on all %Lu APs.\n", (UINT64)(Enabled - 1));
+    LogPrint (DEBUG_INFO, "All %Lu APs run as guest 0.\n", (UINT64)(Enabled - 1));
     return EFI_SUCCESS;
 }
