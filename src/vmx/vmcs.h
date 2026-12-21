@@ -106,4 +106,14 @@
 #define VMX_EXIT_DEFAULT1  0x00036DFFu // bits 0-8, 10, 11, 13, 14, 16, 17
 #define VMX_ENTRY_DEFAULT1 0x000011FFu // bits 0-8, 12
 
+// The extended-page-table pointer, VMCS_EPT_POINTER.
+// SDM Vol. 3C, "Extended-Page-Table Pointer (EPTP)".
+#define VMX_EPTP_MEM_TYPE_UC        0ull
+#define VMX_EPTP_MEM_TYPE_WB        6ull
+#define VMX_EPTP_MEM_TYPE_MASK      0x7ull
+#define VMX_EPTP_WALK_LENGTH_SHIFT  3      // bits 5:3: levels minus 1
+#define VMX_EPTP_WALK_LENGTH_MASK   0x38ull
+#define VMX_EPTP_ACCESSED_DIRTY     (1ull << 6)
+#define VMX_EPTP_RESERVED_LOW_MASK  0xF80ull // bits 11:7 must be 0 (bit 7 is supervisor shadow-stack control, unused)
+
 #endif // VMX_VMCS_H

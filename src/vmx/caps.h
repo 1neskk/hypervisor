@@ -4,6 +4,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include "arch/msr.h"
 #include "status.h"
 
 // The VMX capability MSRs
@@ -98,9 +99,6 @@ typedef struct {
     uint64_t      vmfunc;
 } vmx_caps_t;
 
-// Reads one MSR. The kernel passes rdmsr(); host tests pass a fake.
-typedef uint64_t (*vmx_msr_read_fn)(uint32_t msr);
-
 static inline vmx_ctl_cap_t vmx_ctl_cap(uint64_t msr, uint32_t default1) {
     return (vmx_ctl_cap_t){
         .must_be_1 = (uint32_t)msr,
@@ -131,7 +129,7 @@ static inline uint32_t vmx_basic_mem_type(uint64_t basic) {
 
 // Reads every capability MSR the CPU has, and none it doesn't: each optional
 // MSR is read only once the MSRs before it say it exists.
-kstatus_t vmx_caps_read(vmx_caps_t *caps, vmx_msr_read_fn read_msr);
+kstatus_t vmx_caps_read(vmx_caps_t *caps, msr_read_fn read_msr);
 
 // The value for one control field
 kstatus_t vmx_ctl_value(vmx_ctl_cap_t cap, uint32_t want_1, uint32_t want_0, uint32_t *value_out);

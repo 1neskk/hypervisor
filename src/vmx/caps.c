@@ -3,7 +3,7 @@
 #include "mm/page.h"
 #include "vmx/vmcs.h"
 
-kstatus_t vmx_caps_read(vmx_caps_t *caps, vmx_msr_read_fn read_msr) {
+kstatus_t vmx_caps_read(vmx_caps_t *caps, msr_read_fn read_msr) {
     if (!caps || !read_msr) {
         return KSTATUS_INVALID_ARGUMENT;
     }

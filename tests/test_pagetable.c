@@ -1,6 +1,7 @@
 #include <stdbool.h>
 #include <stdlib.h>
 #include <string.h>
+#include "arch/mtrr.h"
 #include "mm/pagetable.h"
 #include "test.h"
 
@@ -52,10 +53,14 @@ static void *test_to_virt(uint64_t phys) {
     return arena.mem + (phys - ARENA_BASE);
 }
 
-static pagetable_t new_table_with(uint64_t max_page_size) {
+static pagetable_t new_tree(const pt_format_t *format, uint64_t max_page_size) {
     pagetable_t pt;
-    CHECK_EQ(pagetable_new(&pt, test_alloc, test_to_virt, max_page_size), KSTATUS_SUCCESS);
+    CHECK_EQ(pagetable_new(&pt, format, test_alloc, test_to_virt, max_page_size), KSTATUS_SUCCESS);
     return pt;
+}
+
+static pagetable_t new_table_with(uint64_t max_page_size) {
+    return new_tree(&pt_format_paging, max_page_size);
 }
 
 // A tree for a CPU with 1 GiB pages, like the kernel's on the target machine.
@@ -81,19 +86,22 @@ static void test_new(void) {
     arena_reset();
 
     pagetable_t pt;
-    CHECK_EQ(pagetable_new(nullptr, test_alloc, test_to_virt, PAGE_SIZE_1G), KSTATUS_INVALID_ARGUMENT);
-    CHECK_EQ(pagetable_new(&pt, nullptr, test_to_virt, PAGE_SIZE_1G), KSTATUS_INVALID_ARGUMENT);
-    CHECK_EQ(pagetable_new(&pt, test_alloc, nullptr, PAGE_SIZE_1G), KSTATUS_INVALID_ARGUMENT);
+    const pt_format_t *paging = &pt_format_paging;
+    CHECK_EQ(pagetable_new(nullptr, paging, test_alloc, test_to_virt, PAGE_SIZE_1G), KSTATUS_INVALID_ARGUMENT);
+    CHECK_EQ(pagetable_new(&pt, nullptr, test_alloc, test_to_virt, PAGE_SIZE_1G), KSTATUS_INVALID_ARGUMENT);
+    CHECK_EQ(pagetable_new(&pt, paging, nullptr, test_to_virt, PAGE_SIZE_1G), KSTATUS_INVALID_ARGUMENT);
+    CHECK_EQ(pagetable_new(&pt, paging, test_alloc, nullptr, PAGE_SIZE_1G), KSTATUS_INVALID_ARGUMENT);
 
     // The largest page has to be one of the three sizes 4-level paging has.
-    CHECK_EQ(pagetable_new(&pt, test_alloc, test_to_virt, 0), KSTATUS_INVALID_ARGUMENT);
-    CHECK_EQ(pagetable_new(&pt, test_alloc, test_to_virt, PAGE_SIZE_2M + PAGE_SIZE), KSTATUS_INVALID_ARGUMENT);
-    CHECK_EQ(pagetable_new(&pt, test_alloc, test_to_virt, 2 * PAGE_SIZE_1G), KSTATUS_INVALID_ARGUMENT);
+    CHECK_EQ(pagetable_new(&pt, paging, test_alloc, test_to_virt, 0), KSTATUS_INVALID_ARGUMENT);
+    CHECK_EQ(pagetable_new(&pt, paging, test_alloc, test_to_virt, PAGE_SIZE_2M + PAGE_SIZE), KSTATUS_INVALID_ARGUMENT);
+    CHECK_EQ(pagetable_new(&pt, paging, test_alloc, test_to_virt, 2 * PAGE_SIZE_1G), KSTATUS_INVALID_ARGUMENT);
     CHECK_EQ(arena.handed_out, 0); // refused before taking a page
 
-    CHECK_EQ(pagetable_new(&pt, test_alloc, test_to_virt, PAGE_SIZE_1G), KSTATUS_SUCCESS);
+    CHECK_EQ(pagetable_new(&pt, paging, test_alloc, test_to_virt, PAGE_SIZE_1G), KSTATUS_SUCCESS);
     CHECK_EQ(pt.root_phys, ARENA_BASE);
     CHECK_EQ(pt.root, arena.mem);
+    CHECK_EQ(pt.format, paging);
     CHECK_EQ(pt.max_page_size, PAGE_SIZE_1G);
 
     // pagetable_new() zeroes the page it got, even though the arena hands out
@@ -517,6 +525,97 @@ static void test_map_high_half(void) {
     arena_finish();
 }
 
+// EPT: an entry is present when any of R, W and X is set, table entries carry
+// those three bits and nothing else, and a leaf carries exactly what the
+// caller passed, plus PS for a large page.
+#define EPT_WB  ((uint64_t)MTRR_TYPE_WB << EPTE_MEM_TYPE_SHIFT)
+#define EPT_UC  ((uint64_t)MTRR_TYPE_UC << EPTE_MEM_TYPE_SHIFT)
+
+static void test_ept_map_translate_unmap(void) {
+    arena_reset();
+    pagetable_t pt = new_tree(&pt_format_ept, PAGE_SIZE_1G);
+    uint64_t phys, size;
+
+    CHECK_EQ(pagetable_map(&pt, 0x1000, MAP_PHYS, PAGE_SIZE, EPTE_RWX | EPT_WB), KSTATUS_SUCCESS);
+    uint64_t *pte = &level_table(&pt, PT_LEVEL_PT, 0x1000)[pt_index(0x1000, PT_LEVEL_PT)];
+    CHECK_EQ(*pte, MAP_PHYS | EPTE_RWX | EPT_WB);
+    for (int level = PT_LEVEL_PML4; level < PT_LEVEL_PT; level++) {
+        uint64_t entry = level_table(&pt, level, 0x1000)[pt_index(0x1000, level)];
+        CHECK_EQ(entry & ~PTE_ADDR_MASK, EPTE_RWX); // no P (it is R here), no memory type, no PS
+    }
+    CHECK_EQ(pagetable_translate(&pt, 0x1010, &phys, &size), KSTATUS_SUCCESS);
+    CHECK_EQ(phys, MAP_PHYS + 0x10);
+    CHECK_EQ(size, PAGE_SIZE);
+
+    // Large pages set PS, bit 7, in the PDPTE or PDE as paging does.
+    CHECK_EQ(pagetable_map(&pt, PAGE_SIZE_1G, MAP_PHYS, PAGE_SIZE_1G, EPTE_RWX | EPT_UC | EPTE_IGNORE_PAT),
+             KSTATUS_SUCCESS);
+    uint64_t *pdpte = &level_table(&pt, PT_LEVEL_PDPT, PAGE_SIZE_1G)[pt_index(PAGE_SIZE_1G, PT_LEVEL_PDPT)];
+    CHECK_EQ(*pdpte, MAP_PHYS | EPTE_RWX | EPT_UC | EPTE_IGNORE_PAT | PTE_HUGE);
+    CHECK_EQ(pagetable_translate(&pt, PAGE_SIZE_1G + 0x123456, &phys, &size), KSTATUS_SUCCESS);
+    CHECK_EQ(phys, MAP_PHYS + 0x123456);
+    CHECK_EQ(size, PAGE_SIZE_1G);
+
+    CHECK_EQ(pagetable_map(&pt, PAGE_SIZE_2M, MAP_PHYS + PAGE_SIZE_1G, PAGE_SIZE_2M, EPTE_READ | EPT_WB),
+             KSTATUS_SUCCESS);
+    uint64_t *pde = &level_table(&pt, PT_LEVEL_PD, PAGE_SIZE_2M)[pt_index(PAGE_SIZE_2M, PT_LEVEL_PD)];
+    CHECK_EQ(*pde, (MAP_PHYS + PAGE_SIZE_1G) | EPTE_READ | EPT_WB | PTE_HUGE);
+    CHECK_EQ(pagetable_translate(&pt, PAGE_SIZE_2M + PAGE_SIZE, &phys, &size), KSTATUS_SUCCESS);
+    CHECK_EQ(phys, MAP_PHYS + PAGE_SIZE_1G + PAGE_SIZE);
+    CHECK_EQ(size, PAGE_SIZE_2M);
+
+    // An execute-only leaf has neither R nor P (bit 0) and is still present:
+    // translate finds it, a second map over it is refused, unmap takes it.
+    CHECK_EQ(pagetable_map(&pt, 0x3000, MAP_PHYS + 0x3000, PAGE_SIZE, EPTE_EXEC), KSTATUS_SUCCESS);
+    CHECK_EQ(pagetable_translate(&pt, 0x3000, &phys, &size), KSTATUS_SUCCESS);
+    CHECK_EQ(phys, MAP_PHYS + 0x3000);
+    CHECK_EQ(pagetable_map(&pt, 0x2000, MAP_PHYS, 2 * PAGE_SIZE, EPTE_RWX), KSTATUS_ALREADY_EXISTS);
+    CHECK_EQ(pagetable_translate(&pt, 0x2000, &phys, &size), KSTATUS_NOT_FOUND);
+    CHECK_EQ(pagetable_unmap(&pt, 0x3000, PAGE_SIZE), KSTATUS_SUCCESS);
+    CHECK_EQ(pagetable_translate(&pt, 0x3000, &phys, &size), KSTATUS_NOT_FOUND);
+
+    CHECK_EQ(pagetable_unmap(&pt, 0x1000, PAGE_SIZE), KSTATUS_SUCCESS);
+    CHECK_EQ(*pte, 0);
+    CHECK_EQ(pagetable_translate(&pt, 0x1000, &phys, &size), KSTATUS_NOT_FOUND);
+    CHECK_EQ(pagetable_unmap(&pt, PAGE_SIZE_1G, PAGE_SIZE_1G), KSTATUS_SUCCESS);
+    CHECK_EQ(pagetable_translate(&pt, PAGE_SIZE_1G, &phys, &size), KSTATUS_NOT_FOUND);
+    CHECK_EQ(pagetable_unmap(&pt, PAGE_SIZE_1G, PAGE_SIZE_1G), KSTATUS_NOT_FOUND);
+    CHECK_EQ(pagetable_translate(&pt, PAGE_SIZE_2M, &phys, &size), KSTATUS_SUCCESS); // untouched
+
+    arena_finish();
+}
+
+static void test_ept_map_refuses(void) {
+    arena_reset();
+    pagetable_t pt = new_tree(&pt_format_ept, PAGE_SIZE_1G);
+    uint64_t phys, size;
+
+    // A leaf with none of R, W and X would read as unmapped, whatever else it
+    // carries.
+    CHECK_EQ(pagetable_map(&pt, 0x1000, MAP_PHYS, PAGE_SIZE, 0), KSTATUS_INVALID_ARGUMENT);
+    CHECK_EQ(pagetable_map(&pt, 0x1000, MAP_PHYS, PAGE_SIZE, EPT_WB), KSTATUS_INVALID_ARGUMENT);
+    CHECK_EQ(pagetable_map(&pt, 0x1000, MAP_PHYS, PAGE_SIZE, EPT_WB | EPTE_IGNORE_PAT), KSTATUS_INVALID_ARGUMENT);
+
+    // Bits outside R, W, X, the memory type and IPAT: PS, which the tree sets
+    // itself, and two bits the paging format has a use for (G, XD).
+    CHECK_EQ(pagetable_map(&pt, 0x1000, MAP_PHYS, PAGE_SIZE, EPTE_RWX | PTE_HUGE), KSTATUS_INVALID_ARGUMENT);
+    CHECK_EQ(pagetable_map(&pt, 0x1000, MAP_PHYS, PAGE_SIZE, EPTE_RWX | PTE_GLOBAL), KSTATUS_INVALID_ARGUMENT);
+    CHECK_EQ(pagetable_map(&pt, 0x1000, MAP_PHYS, PAGE_SIZE, EPTE_RWX | PTE_NOEXEC), KSTATUS_INVALID_ARGUMENT);
+    CHECK_EQ(arena.handed_out, 1); // refused before any table was built
+    CHECK_EQ(pagetable_translate(&pt, 0x1000, &phys, &size), KSTATUS_NOT_FOUND);
+
+    // The paging format takes none of the EPT-only bits: IPAT is bit 6, D in
+    // a paging entry.
+    arena_finish();
+    arena_reset();
+    pt = new_table();
+    CHECK_EQ(pagetable_map(&pt, 0x1000, MAP_PHYS, PAGE_SIZE, EPTE_IGNORE_PAT), KSTATUS_INVALID_ARGUMENT);
+    // Every paging leaf carries P, so flags 0 is a read-only page, not a refusal.
+    CHECK_EQ(pagetable_map(&pt, 0x1000, MAP_PHYS, PAGE_SIZE, 0), KSTATUS_SUCCESS);
+
+    arena_finish();
+}
+
 int main(void) {
     test_new();
     test_map_4k();
@@ -530,5 +629,7 @@ int main(void) {
     test_map_over_left_tables();
     test_unmap();
     test_translate_refuses();
+    test_ept_map_translate_unmap();
+    test_ept_map_refuses();
     return test_result();
 }

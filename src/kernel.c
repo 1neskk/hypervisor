@@ -182,7 +182,7 @@ static uint64_t vmm_max_page_size(void) {
 
 static kstatus_t init_pagetables(boot_info_t *boot_info) {
     uint64_t max_page_size = vmm_max_page_size();
-    kstatus_t status = pagetable_new(&vmm_pt, vmm_pt_alloc, phys_to_virt, max_page_size);
+    kstatus_t status = pagetable_new(&vmm_pt, &pt_format_paging, vmm_pt_alloc, phys_to_virt, max_page_size);
     if (kstatus_failed(status)) {
         return status;
     }

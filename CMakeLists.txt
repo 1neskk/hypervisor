@@ -65,7 +65,9 @@ add_executable(kernel
   src/arch/percpu.c
   src/X64/global_descriptor_table.asm
   src/X64/long_mode.asm
+  src/arch/mtrr.c
   src/vmx/caps.c
+  src/vmx/ept.c
   src/vmx/vmm.c
 )
 
