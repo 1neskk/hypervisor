@@ -32,10 +32,10 @@ MP Services. Each processor runs VMXON and resumes the loader as guest 0 under a
 identity EPT that leaves out the VMM's memory. The VMM traps the IPIs an OS sends in
 x2APIC mode and emulates INIT and SIPI, so the OS starts its processors the usual way.
 The loader then returns to the firmware's boot manager, which boots the next boot option
-as guest 0. M1 and M2 have run on the target machine as well as in QEMU. Arch boots
-through GRUB under the VMM with all 20 CPUs, in QEMU and on the target. Windows has not
-booted under it yet. The milestone plan and each milestone's exit test are under Roadmap
-in the architecture doc.
+as guest 0. M1 to M3 have run on the target machine as well as in QEMU. Arch boots
+through GRUB under the VMM with all 20 CPUs, in QEMU and on the target, and Windows
+boots under it on the target and has run a game for a few hours. The milestone plan and
+each milestone's exit test are under Roadmap in the architecture doc.
 
 Done:
 
@@ -55,7 +55,9 @@ Done:
       enters the kernel on each processor through MP Services, and checks that the
       firmware's memory map still reserves everything the VMM owns
 - [x] VMCS and VMLAUNCH back into the firmware, identity EPT and INIT/SIPI, in M3,
-      with an in-tree VM-entry checker; Arch runs on all 20 CPUs of the target
+      with an in-tree VM-entry checker
+- [x] M3's exit test on the target: Arch boots through GRUB on all 20 CPUs under the
+      VMM, and Windows boots under it and runs a game
 - [x] Host unit tests for the allocator, page tables, heap, HHDM, IDT, log ring, VMX
       decoder, VM-entry checker, processor start-up, CPUID and CR0 emulation, MTRRs,
       EPT builder, XCR0 rules and ACPI parsers, with all four ACPI parsers also checked
@@ -63,7 +65,6 @@ Done:
 
 Next:
 
-- [ ] The rest of M3's exit test: Windows boots under the VMM and runs a game
 - [ ] VT-d, world switch and dGPU handoff, in M4 to M7
 - [ ] An optional GOP framebuffer console
 
