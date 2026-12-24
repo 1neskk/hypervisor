@@ -40,7 +40,8 @@ bool icr_targets(uint64_t icr, uint32_t sender_id, uint32_t apic_id) {
 
 // One word, so every change is one atomic step.
 enum {
-    // No trapped INIT has reached it, so an INIT exit comes from an xAPIC sender.
+    // No trapped INIT has reached it, or none will again (startup_untrap()), so an
+    // INIT exit comes from an xAPIC sender.
     STATE_UNTRAPPED = 0,
     // As STATE_UNTRAPPED, but the next INIT exit is the VMM's probe.
     STATE_PROBE,
@@ -53,6 +54,8 @@ enum {
     STATE_RUNNING,
     // Added to the vector of the SIPI that ended STATE_WAITING.
     STATE_VECTOR = 0x100,
+    // As STATE_VECTOR, but the processor goes to STATE_UNTRAPPED from here.
+    STATE_LAST_VECTOR = 0x200,
 };
 
 #define STATE_VECTOR_MASK 0xFFu
@@ -92,6 +95,23 @@ bool startup_post_sipi(startup_t *startup, uint8_t vector) {
     return state == STATE_UNTRAPPED || state == STATE_PROBE || state == STATE_PARKED;
 }
 
+void startup_untrap(startup_t *startup) {
+    for (;;) {
+        uint32_t state = load(startup);
+        uint32_t next = state;
+        if (state == STATE_RUNNING) {
+            next = STATE_UNTRAPPED;
+        } else if (state == STATE_WAITING) {
+            next = STATE_PARKED;
+        } else if (state & STATE_VECTOR) {
+            next = STATE_LAST_VECTOR | (state & STATE_VECTOR_MASK);
+        }
+        if (move(startup, state, next)) {
+            return;
+        }
+    }
+}
+
 startup_step_t startup_on_init_exit(startup_t *startup, uint8_t *vector) {
     for (;;) {
         uint32_t state = load(startup);
@@ -113,7 +133,7 @@ startup_step_t startup_on_init_exit(startup_t *startup, uint8_t *vector) {
             }
             break;
         default:
-            if (move(startup, state, STATE_RUNNING)) {
+            if (move(startup, state, (state & STATE_LAST_VECTOR) ? STATE_UNTRAPPED : STATE_RUNNING)) {
                 *vector = (uint8_t)(state & STATE_VECTOR_MASK);
                 return STARTUP_START;
             }

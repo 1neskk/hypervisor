@@ -31,6 +31,9 @@ static uint32_t phys_bits;
 // Every CPU's VMCS points at it.
 static pagetable_t guest0_ept;
 
+// The page guest0_ept leaves out for exit.c, or 0 if the VMM can't reach it.
+static uint64_t trapped_xapic_phys;
+
 // What every CPU's VMCS shares, worked out once on the boot CPU.
 static struct {
     uint32_t pin;
@@ -196,6 +199,19 @@ static kstatus_t build_guest0_ept(const phys_holes_t *holes) {
     }
     report_mtrrs(&mtrr);
 
+    phys_holes_t unmapped = *holes;
+    uint64_t xapic_phys = rdmsr(IA32_APIC_BASE) & IA32_APIC_BASE_ADDR_MASK;
+    if (hhdm_covers(xapic_phys, XAPIC_SIZE)) {
+        status = phys_holes_add(&unmapped, xapic_phys, XAPIC_SIZE);
+        if (kstatus_failed(status)) {
+            kv("[ept] ERROR: Can't trap the xAPIC page at ", xapic_phys);
+            return status;
+        }
+        trapped_xapic_phys = xapic_phys;
+    } else {
+        puts("[ept] WARNING: The VMM can't reach the xAPIC page. Processors may not start in xAPIC mode.\n");
+    }
+
     uint64_t max_page_size = PAGE_SIZE;
     if (vmx_caps.ept_vpid_cap & VMX_EPT_PAGE_1G) {
         max_page_size = PAGE_SIZE_1G;
@@ -209,7 +225,7 @@ static kstatus_t build_guest0_ept(const phys_holes_t *holes) {
 
     status = pagetable_new(&guest0_ept, &pt_format_ept, ept_alloc, phys_to_virt, max_page_size);
     if (kstatus_succeeded(status)) {
-        status = ept_map_identity(&guest0_ept, &mtrr, limit, holes);
+        status = ept_map_identity(&guest0_ept, &mtrr, limit, &unmapped);
     }
     if (kstatus_failed(status)) {
         puts("[ept] ERROR: Could not build guest 0's EPT: ");
@@ -219,21 +235,52 @@ static kstatus_t build_guest0_ept(const phys_holes_t *holes) {
     }
 
     uint64_t hidden = 0;
-    for (uint32_t i = 0; i < holes->count; i++) {
-        hidden += holes->hole[i].size;
+    for (uint32_t i = 0; i < unmapped.count; i++) {
+        hidden += unmapped.hole[i].size;
     }
     vmcs_config.eptp = ept_pointer(&guest0_ept);
     puts("[ept] guest 0: identity map of [0, ");
     puthex(limit);
     puts(") less ");
-    putdec(holes->count);
+    putdec(unmapped.count);
     puts(" holes, ");
     putdec(hidden / 1024);
     puts(" KiB, largest page ");
     putdec(max_page_size / 1024);
     puts(" KiB\n");
+    kv("[ept] xAPIC page the VMM traps ", trapped_xapic_phys);
     kv("[ept] EPTP ", vmcs_config.eptp);
     return KSTATUS_SUCCESS;
+}
+
+void *vmm_guest_page(uint64_t page_phys) {
+    uint64_t phys, size;
+    if (kstatus_failed(pagetable_translate(&guest0_ept, page_phys, &phys, &size)) || !hhdm_covers(phys, PAGE_SIZE)) {
+        return nullptr;
+    }
+    return phys_to_virt(phys);
+}
+
+bool vmm_traps_xapic(uint64_t guest_phys) {
+    return trapped_xapic_phys && guest_phys - trapped_xapic_phys < XAPIC_SIZE;
+}
+
+// Its neighbors are mapped, so its page table exists and this only fills in one
+// entry. An entry that was not present is never cached, so no INVEPT.
+// SDM Vol. 3C, "Guidelines for Use of the INVEPT Instruction"
+bool vmm_untrap_xapic(void) {
+    static bool claimed;
+    if (__atomic_exchange_n(&claimed, true, __ATOMIC_ACQ_REL)) {
+        return false;
+    }
+    for (uint32_t i = 0; i < percpu_count(); i++) {
+        startup_untrap(&percpu_get(i)->startup);
+    }
+    uint64_t flags = EPTE_RWX | (uint64_t)MTRR_TYPE_UC << EPTE_MEM_TYPE_SHIFT;
+    if (kstatus_failed(pagetable_map(&guest0_ept, trapped_xapic_phys, trapped_xapic_phys, XAPIC_SIZE, flags))) {
+        panic("[ept] could not map the xAPIC page");
+    }
+    return true;
 }
 
 // VMCS controls -----------------------------------------------------------

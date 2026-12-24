@@ -1,6 +1,7 @@
 #ifndef VMX_VMM_H
 #define VMX_VMM_H
 
+#include <stdbool.h>
 #include <stdint.h>
 #include "boot_info.h"
 #include "mm/holes.h"
@@ -28,6 +29,19 @@ kstatus_t vmm_cpu_launch(const boot_caller_state_t *caller);
 // For CR0 writes and INITs the VMM emulates, where the CPU would flush the TLB.
 // Without VPID, every VM entry does it anyway.
 void vmm_flush_guest_tlb(void);
+
+// Where the VMM reads a page of guest 0's memory, or nullptr if the guest can't
+// reach it or the HHDM doesn't cover it. As a pt_virt_fn it lets the VMM walk the
+// guest's own page tables.
+void *vmm_guest_page(uint64_t page_phys);
+
+// Whether guest_phys is in the xAPIC page, which guest 0's EPT leaves out so that
+// exit.c sees the guest's INITs and SIPIs.
+bool vmm_traps_xapic(uint64_t guest_phys);
+
+// Gives guest 0 the xAPIC page for good. True on the one CPU that does it. Others
+// return at once, and their guests exit again until the page is there.
+bool vmm_untrap_xapic(void);
 
 // The boot CPU's, which every CPU's VMCS is built from.
 const vmx_caps_t *vmm_caps(void);

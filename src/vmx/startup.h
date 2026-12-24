@@ -39,6 +39,10 @@ bool startup_post_init(startup_t *startup);
 // the vector from here, or isn't waiting for a SIPI and ignores it.
 bool startup_post_sipi(startup_t *startup, uint8_t vector);
 
+// The VMM is about to stop trapping xAPIC senders, so the next INIT exit has to
+// count, and a SIPI that hasn't been posted yet will be a real one.
+void startup_untrap(startup_t *startup);
+
 // What the processor does about an INIT exit.
 typedef enum {
     STARTUP_RESUME, // the INIT was the probe, or a doorbell already answered

@@ -403,6 +403,7 @@
 #define VMX_EPT_QUAL_WRITABLE       (1ull << 4)
 #define VMX_EPT_QUAL_EXECUTABLE     (1ull << 5)
 #define VMX_EPT_QUAL_LINEAR_VALID   (1ull << 7) // the guest-linear address field is valid
+#define VMX_EPT_QUAL_TRANSLATED     (1ull << 8) // with bit 7: the access was to the linear address, not to a guest page table
 
 // SDM Vol. 3C, "VM-Instruction Error Numbers"
 #define VMX_ERROR_VMCALL_IN_ROOT              1u

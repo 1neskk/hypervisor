@@ -77,6 +77,7 @@ add_executable(kernel
   src/vmx/ept.c
   src/vmx/exit.c
   src/vmx/exit_entry.asm
+  src/vmx/insn.c
   src/vmx/startup.c
   src/vmx/vmm.c
 )

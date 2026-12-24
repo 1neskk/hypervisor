@@ -9,10 +9,14 @@
 #include "arch/tsc.h"
 #include "boot_info.h"
 #include "console.h"
+#include "mem.h"
+#include "mm/hhdm.h"
+#include "mm/pagetable.h"
 #include "panic.h"
 #include "serial.h"
 #include "vmx/caps.h"
 #include "vmx/emulate.h"
+#include "vmx/insn.h"
 #include "vmx/instr.h"
 #include "vmx/startup.h"
 #include "vmx/vmcs.h"
@@ -28,15 +32,28 @@ static uint64_t guest_gpr(const guest_regs_t *regs, uint32_t gpr) {
     return gpr == GPR_RSP ? vmcs_read(VMCS_GUEST_RSP) : regs->gpr[gpr];
 }
 
+static void set_guest_gpr(guest_regs_t *regs, uint32_t gpr, uint64_t value) {
+    if (gpr == GPR_RSP) {
+        vmcs_write(VMCS_GUEST_RSP, value);
+    } else {
+        regs->gpr[gpr] = value;
+    }
+}
+
 // Blocking by STI or MOV SS ends with the instruction this skips.
 // SDM Vol. 3C, "Guest Non-Register State"
-static void skip_instruction(void) {
-    vmcs_write(VMCS_GUEST_RIP, vmcs_read(VMCS_GUEST_RIP) + vmcs_read(VMCS_EXIT_INSTR_LENGTH));
+static void skip_bytes(uint64_t length) {
+    vmcs_write(VMCS_GUEST_RIP, vmcs_read(VMCS_GUEST_RIP) + length);
     uint64_t blocking = vmcs_read(VMCS_GUEST_INTERRUPTIBILITY);
     if (blocking & (VMX_INTERRUPTIBILITY_STI | VMX_INTERRUPTIBILITY_MOV_SS)) {
         vmcs_write(VMCS_GUEST_INTERRUPTIBILITY,
                    blocking & ~(uint64_t)(VMX_INTERRUPTIBILITY_STI | VMX_INTERRUPTIBILITY_MOV_SS));
     }
+}
+
+// Not for EPT violations, which don't report a length.
+static void skip_instruction(void) {
+    skip_bytes(vmcs_read(VMCS_EXIT_INSTR_LENGTH));
 }
 
 // The next VM entry delivers the exception as if the instruction had raised it,
@@ -61,6 +78,12 @@ static void put_this_cpu(void) {
     puts("[vmx] processor ");
     putdec(this_cpu()->index);
     puts(": ");
+}
+
+static void put_byte(uint8_t byte) {
+    static const char digits[] = "0123456789ABCDEF";
+    putc(digits[byte >> 4]);
+    putc(digits[byte & 0xF]);
 }
 
 static void report_guest(void) {
@@ -226,7 +249,7 @@ static void start_processors(uint64_t icr, icr_kind_t kind) {
             send = startup_post_sipi(&cpu->startup, vector);
         }
         if (send && kstatus_failed(apic_send_ipi(cpu->apic_id, command))) {
-            fatal_exit("could not send the INIT or SIPI of a guest", VMX_EXIT_WRMSR);
+            fatal_exit("could not send the INIT or SIPI of a guest", (uint32_t)vmcs_read(VMCS_EXIT_REASON));
         }
     }
 }
@@ -454,14 +477,120 @@ static void exit_ept_misconfig(guest_regs_t *regs) {
     fatal_ept();
 }
 
-// Guest 0 touched memory it may not (invariant 6), or an address past the EPT's
-// limit.
+// Copies the bytes at the guest's RIP, up to the first one its page tables or its
+// EPT don't map, and returns how many. None outside 64-bit mode, which ignores the
+// CS base. SDM Vol. 3A, "Segmentation in IA-32e Mode"
+static size_t fetch_instruction(uint8_t bytes[static X86_MAX_INSTRUCTION_LENGTH]) {
+    if (!(vmcs_read(VMCS_GUEST_EFER) & IA32_EFER_LMA) || !(vmcs_read(VMCS_GUEST_CS_AR) & VMX_AR_L)
+        || (vmcs_read(VMCS_GUEST_CR4) & CR4_LA57)) {
+        return 0;
+    }
+    uint64_t root_phys = vmcs_read(VMCS_GUEST_CR3) & PTE_ADDR_MASK;
+    const pagetable_t tables = {
+        .root_phys = root_phys,
+        .root = vmm_guest_page(root_phys),
+        .format = &pt_format_paging,
+        .to_virt = vmm_guest_page,
+    };
+    uint64_t rip = vmcs_read(VMCS_GUEST_RIP);
+    size_t count = 0;
+    while (count < X86_MAX_INSTRUCTION_LENGTH) {
+        uint64_t phys, page_size;
+        if (kstatus_failed(pagetable_translate(&tables, rip + count, &phys, &page_size))) {
+            break;
+        }
+        const uint8_t *page = vmm_guest_page(phys & ~PAGE_MASK);
+        if (!page) {
+            break;
+        }
+        size_t offset = phys & PAGE_MASK;
+        size_t size = X86_MAX_INSTRUCTION_LENGTH - count;
+        size = size < PAGE_SIZE - offset ? size : PAGE_SIZE - offset;
+        memcpy(&bytes[count], &page[offset], size);
+        count += size;
+    }
+    return count;
+}
+
+// An INIT or SIPI takes the same path as one sent through the x2APIC ICR. The
+// guest may rely on the high register, where start_processors() can leave another
+// destination.
+static void write_xapic_icr(volatile uint32_t *low, volatile uint32_t *high, uint32_t value) {
+    uint32_t guest_high = *high;
+    uint64_t icr;
+    if (icr_from_xapic(guest_high, value, &icr)) {
+        icr_kind_t kind = icr_kind(icr);
+        if (kind == ICR_INIT || kind == ICR_SIPI) {
+            start_processors(icr, kind);
+            *high = guest_high;
+            return;
+        }
+    }
+    *low = value;
+}
+
+// Does the guest's MOV on this CPU's own APIC. Fails if the access came from any
+// other instruction, or from a walk of the guest's page tables.
+static kstatus_t access_xapic(guest_regs_t *regs, uint64_t phys, uint64_t qualification, const uint8_t *bytes,
+                              size_t count) {
+    mov32_t mov;
+    kstatus_t status = insn_decode_mov32(bytes, count, &mov);
+    if (kstatus_failed(status)) {
+        return status;
+    }
+    uint64_t access = mov.kind == MOV32_LOAD ? VMX_EPT_QUAL_READ : VMX_EPT_QUAL_WRITE;
+    if (!(qualification & access) || !(qualification & VMX_EPT_QUAL_TRANSLATED) || phys % sizeof(uint32_t) != 0) {
+        return KSTATUS_NOT_SUPPORTED;
+    }
+
+    // In x2APIC mode the page is no APIC's, and the access goes to the bus.
+    volatile uint32_t *reg = phys_to_virt(phys);
+    if (mov.kind == MOV32_LOAD) {
+        set_guest_gpr(regs, mov.gpr, *reg);
+    } else {
+        uint32_t value = mov.kind == MOV32_STORE_IMM ? mov.imm : (uint32_t)guest_gpr(regs, mov.gpr);
+        if ((phys & PAGE_MASK) == XAPIC_ICR_LOW && !apic_in_x2apic_mode()) {
+            write_xapic_icr(reg, phys_to_virt(phys - XAPIC_ICR_LOW + XAPIC_ICR_HIGH), value);
+        } else {
+            *reg = value;
+        }
+    }
+    skip_bytes(mov.length);
+    return KSTATUS_SUCCESS;
+}
+
+// Without the trap, SIPIs can get lost (startup.h), but the guest runs.
+static void exit_xapic(guest_regs_t *regs, uint64_t phys, uint64_t qualification) {
+    uint8_t bytes[X86_MAX_INSTRUCTION_LENGTH];
+    size_t count = fetch_instruction(bytes);
+    if (kstatus_succeeded(access_xapic(regs, phys, qualification, bytes, count)) || !vmm_untrap_xapic()) {
+        return;
+    }
+    console_lock();
+    puts("[vmx] WARNING: ");
+    put_this_cpu();
+    puts("can't decode an xAPIC access, so the page is untrapped for good. RIP ");
+    puthex(vmcs_read(VMCS_GUEST_RIP));
+    puts(", bytes");
+    for (size_t i = 0; i < count; i++) {
+        putc(' ');
+        put_byte(bytes[i]);
+    }
+    puts("\n");
+    console_unlock();
+}
+
+// Guest 0's EPT leaves out the xAPIC page and memory it may not touch (invariant
+// 6). An address past the EPT's limit counts as such memory too.
 static void exit_ept_violation(guest_regs_t *regs) {
-    (void)regs;
     uint64_t qualification = vmcs_read(VMCS_EXIT_QUALIFICATION);
     uint64_t phys = vmcs_read(VMCS_GUEST_PHYS_ADDR);
     if (vmcs_read(VMCS_IDT_VECTORING_INFO) & VMX_INTR_INFO_VALID) {
         fatal_ept();
+    }
+    if (vmm_traps_xapic(phys)) {
+        exit_xapic(regs, phys, qualification);
+        return;
     }
 
     console_lock();

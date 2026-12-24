@@ -72,6 +72,41 @@ static void test_icr_targets(void) {
     CHECK(icr_targets(TO(0x108) | INIT, 0, 0x108));
 }
 
+#define XAPIC_TO(id) ((uint32_t)(id) << ICR_XAPIC_DEST_SHIFT)
+
+static void check_xapic(uint32_t high, uint32_t low, icr_kind_t kind, uint64_t icr) {
+    uint64_t got = 0;
+    CHECK(icr_from_xapic(high, low, &got));
+    CHECK_EQ(got, icr);
+    CHECK_EQ(icr_kind(got), kind);
+}
+
+static void test_icr_from_xapic(void) {
+    // What Linux writes to start APIC ID 8: INIT, its de-assert, and a SIPI.
+    check_xapic(XAPIC_TO(8), 0xC500, ICR_INIT, TO(8) | 0xC500);
+    check_xapic(XAPIC_TO(8), 0x8500, ICR_INIT_DEASSERT, TO(8) | 0x8500);
+    check_xapic(XAPIC_TO(8), 0x0699, ICR_SIPI, TO(8) | 0x0699);
+    // EDK2 starts every AP at once, with whatever the high register holds.
+    check_xapic(XAPIC_TO(3), 0xC4500, ICR_INIT, TO(3) | 0xC4500);
+    CHECK(icr_targets(TO(3) | 0xC4500, 0, 8) && !icr_targets(TO(3) | 0xC4500, 0, 0));
+    // Every other IPI stays one that isn't about starting.
+    check_xapic(XAPIC_TO(8), 0x00FB, ICR_OTHER, TO(8) | 0x00FB);
+    check_xapic(XAPIC_TO(8), 0x0400, ICR_OTHER, TO(8) | 0x0400);
+    check_xapic(XAPIC_TO(8), 0x44500, ICR_OTHER, TO(8) | 0x44500);
+
+    // 8 bits of ones name every processor, as 32 do in x2APIC mode.
+    check_xapic(XAPIC_TO(0xFF), 0x4500, ICR_INIT, TO(ICR_X2APIC_BROADCAST) | 0x4500);
+    check_xapic(XAPIC_TO(0xFE), 0x4500, ICR_INIT, TO(0xFE) | 0x4500);
+    // Reserved bits, where x2APIC mode raises #GP, change nothing.
+    check_xapic(XAPIC_TO(8) | 0x00FFFFFF, 0xFFF33500, ICR_INIT, TO(8) | 0x0500);
+
+    // A logical destination names no APIC ID, unless the shorthand replaces it.
+    uint64_t icr;
+    CHECK(!icr_from_xapic(XAPIC_TO(1), 0x4D00, &icr));
+    CHECK(!icr_from_xapic(XAPIC_TO(0xFF), 0x4E99, &icr));
+    check_xapic(XAPIC_TO(1), 0xC4D00, ICR_INIT, TO(1) | 0xC4D00);
+}
+
 // A model of one sender and one target around the real startup_t. The search tries
 // every order of their steps, so an IPI can land wherever the target can be.
 
@@ -84,15 +119,16 @@ typedef enum {
 } place_t;
 
 typedef struct {
-    enum { OP_X2_INIT, OP_X2_SIPI, OP_HW_INIT, OP_HW_SIPI, OP_SETTLE, OP_END } kind;
+    enum { OP_X2_INIT, OP_X2_SIPI, OP_HW_INIT, OP_HW_SIPI, OP_UNTRAP, OP_SETTLE, OP_END } kind;
     uint8_t vector;
 } op_t;
 
 // What a sender does, in order.
-#define X2_INIT    {OP_X2_INIT, 0} // trapped: post, then the doorbell if asked for
+#define X2_INIT    {OP_X2_INIT, 0} // trapped, in either APIC mode: post, then the doorbell if asked for
 #define X2_SIPI(v) {OP_X2_SIPI, v} // trapped: post, then a real SIPI if asked for
-#define HW_INIT    {OP_HW_INIT, 0} // from an xAPIC sender
+#define HW_INIT    {OP_HW_INIT, 0} // from an xAPIC sender the VMM doesn't trap
 #define HW_SIPI(v) {OP_HW_SIPI, v}
+#define UNTRAP     {OP_UNTRAP, 0}  // the VMM stops trapping xAPIC senders
 #define SETTLE     {OP_SETTLE, 0}  // wait until the target has nothing left to do
 #define END        {OP_END, 0}
 
@@ -191,6 +227,9 @@ static bool sender_step(const op_t *script, world_t *w) {
         break;
     case OP_HW_SIPI:
         deliver_sipi(w, op.vector);
+        break;
+    case OP_UNTRAP:
+        startup_untrap(&w->startup);
         break;
     case OP_X2_INIT:
         if (!posted && startup_post_init(&w->startup)) {
@@ -342,6 +381,25 @@ static void test_probe(void) {
     CHECK_STARTED(0x96, 1, 1);
 }
 
+static void test_untrap(void) {
+    // Trapped firmware started the processor, and the OS starts it again untrapped.
+    run((op_t[]){X2_INIT, X2_SIPI(0x87), SETTLE, UNTRAP, HW_INIT, SETTLE, HW_SIPI(0x96), END}, false);
+    CHECK_STARTED(0x96, 2, 2);
+    // Between INIT and SIPI, and between the SIPI and the processor taking it.
+    run((op_t[]){X2_INIT, UNTRAP, SETTLE, HW_SIPI(0x96), END}, false);
+    CHECK_STARTED(0x96, 1, 1);
+    run((op_t[]){X2_INIT, X2_SIPI(1), UNTRAP, SETTLE, HW_INIT, SETTLE, HW_SIPI(2), END}, false);
+    CHECK_STARTED(2, 2, 2);
+    // A processor nobody started yet, with and without the probe pending.
+    run((op_t[]){UNTRAP, SETTLE, HW_INIT, SETTLE, HW_SIPI(0x87), END}, true);
+    CHECK_STARTED(0x87, 1, 1);
+    run((op_t[]){UNTRAP, HW_INIT, SETTLE, HW_SIPI(0x87), END}, false);
+    CHECK_STARTED(0x87, 1, 1);
+    // One the firmware left in wait-for-SIPI.
+    run((op_t[]){HW_INIT, SETTLE, UNTRAP, HW_SIPI(0x87), END}, false);
+    CHECK_STARTED(0x87, 1, 1);
+}
+
 static void test_model_shows_the_race(void) {
     // Over xAPIC, untrapped, with Linux's timing, some orders lose both SIPIs.
     // The trap fixes that bug, so the model has to be able to show it.
@@ -354,11 +412,13 @@ static void test_model_shows_the_race(void) {
 int main(void) {
     test_icr_kind();
     test_icr_targets();
+    test_icr_from_xapic();
     test_x2apic_never_loses_a_start();
     test_restart();
     test_init_alone_stops_the_processor();
     test_after_xapic_firmware();
     test_probe();
+    test_untrap();
     test_model_shows_the_race();
     return test_result();
 }

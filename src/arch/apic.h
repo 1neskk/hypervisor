@@ -24,6 +24,7 @@
 #define ICR_X2APIC_DEST_SHIFT    32
 #define ICR_X2APIC_BROADCAST     0xFFFFFFFFu // the destination that names every processor
 #define ICR_XAPIC_DEST_SHIFT     24          // in the high register
+#define ICR_XAPIC_BROADCAST      0xFFu       // the physical destination that names every processor
 
 // Logical ID: cluster ID[19:4] in bits 31:16, and one bit per ID[3:0] in 15:0.
 // A logical destination names one cluster and any of its 16 processors.
@@ -39,6 +40,21 @@
 #define XAPIC_SIZE     0x1000u
 
 bool apic_in_x2apic_mode(void);
+
+// The x2APIC value that sends what a write of low to the xAPIC's ICR would, which
+// ignores reserved bits. False for a logical destination: it depends on every
+// processor's LDR and DFR. SDM Vol. 3A, "Determining IPI Destination"
+static inline bool icr_from_xapic(uint32_t high, uint32_t low, uint64_t *icr_out) {
+    if ((low & ICR_LOGICAL) && (low & ICR_SHORTHAND_MASK) != ICR_SHORTHAND_OTHERS) {
+        return false;
+    }
+    uint32_t dest = high >> ICR_XAPIC_DEST_SHIFT;
+    if (dest == ICR_XAPIC_BROADCAST) {
+        dest = ICR_X2APIC_BROADCAST;
+    }
+    *icr_out = (uint64_t)dest << ICR_X2APIC_DEST_SHIFT | (low & ~ICR_X2APIC_RESERVED_MASK);
+    return true;
+}
 
 // Sends an INIT or SIPI in this CPU's APIC mode, after earlier stores are
 // visible. Fails only in xAPIC mode, for an APIC page outside the HHDM or an
