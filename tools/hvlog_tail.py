@@ -4,8 +4,9 @@
 The ring's layout is in src/log/hvlog.h. hvboot reserves it, at physical 8 GiB
 when it can, and prints its address on screen. This runs on the second machine.
 
-Once the VMM turns VT-d on, it blocks these reads until the target resets. Leave
-this running over the reset, and it prints what it missed.
+VT-d lets only the card at the build's LOG_READER address read the ring. If this
+stops once VT-d is on, the address is wrong. Leave this running over a reset, and
+it prints what it missed, with the card's address in the blocked DMA lines.
 
     pip install leechcorepyc
     python3 tools/hvlog_tail.py                 # follow the log, like tail -f

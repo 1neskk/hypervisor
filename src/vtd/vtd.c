@@ -101,6 +101,15 @@ static void put_hex2(uint8_t value) {
     putc("0123456789abcdef"[value & 0xF]);
 }
 
+// Takes a vtd_fault_t.source.
+static void put_source(uint16_t source) {
+    put_hex2((uint8_t)(source >> 8));
+    puts(":");
+    put_hex2((source >> 3) & 0x1F);
+    puts(".");
+    putdec(source & 0x7);
+}
+
 static void put_count(uint64_t count) {
     if (count > 1) {
         puts(", ");
@@ -114,11 +123,7 @@ static void put_fault(const vtd_unit_t *unit, const vtd_fault_t *fault) {
     console_lock();
     put_unit("[vtd] ", unit);
     puts(fault->read ? ": DMA read by " : ": DMA write by ");
-    put_hex2((uint8_t)(fault->source >> 8));
-    puts(":");
-    put_hex2((fault->source >> 3) & 0x1F);
-    puts(".");
-    putdec(fault->source & 0x7);
+    put_source(fault->source);
     puts(fault->read ? " from " : " to ");
     puthex(fault->addr);
     puts(" blocked: ");
@@ -216,9 +221,28 @@ static kstatus_t alloc_page(uint64_t *phys_out) {
     return pmm_alloc(1, PAGE_SIZE, phys_out);
 }
 
+static kstatus_t add_log_reader(vtd_entry_t *root, const vtd_entry_t *shared, uint64_t limit, uint64_t max_page_size,
+                                const phys_holes_t *holes, uint64_t ring_phys, uint64_t ring_size) {
+    pagetable_t domain;
+    uint64_t context_phys;
+    kstatus_t status = pagetable_new(&domain, &pt_format_vtd, alloc_page, phys_to_virt, max_page_size);
+    if (kstatus_succeeded(status)) {
+        status = vtd_map_log_reader(&domain, limit, holes, ring_phys, ring_size);
+    }
+    if (kstatus_succeeded(status)) {
+        status = alloc_page(&context_phys);
+    }
+    if (kstatus_succeeded(status)) {
+        vtd_move_device(root, shared, phys_to_virt(context_phys), context_phys, LOG_READER_SOURCE,
+                        VTD_DOMAIN_LOG_READER, domain.root_phys);
+    }
+    return status;
+}
+
 // Builds the tables that every unit shares, for addresses and page sizes that each
 // of them takes.
-static kstatus_t build_tables(uint32_t host_addr_bits, const phys_holes_t *holes, uint64_t *root_phys) {
+static kstatus_t build_tables(uint32_t host_addr_bits, const phys_holes_t *holes, uint64_t ring_phys,
+                              uint64_t ring_size, uint64_t *root_phys) {
     uint32_t limit_bits = PT_LINEAR_BITS - 1; // the most that pagetable_map() takes from 0
     uint32_t phys_bits = cpuid_phys_bits();
     limit_bits = phys_bits < limit_bits ? phys_bits : limit_bits;
@@ -243,13 +267,22 @@ static kstatus_t build_tables(uint32_t host_addr_bits, const phys_holes_t *holes
     if (kstatus_succeeded(status)) {
         status = alloc_page(root_phys);
     }
+
+    bool has_log_reader = ring_phys != 0 && LOG_READER_SOURCE != 0;
+    if (kstatus_succeeded(status)) {
+        vtd_entry_t *root = phys_to_virt(*root_phys);
+        vtd_entry_t *context = phys_to_virt(context_phys);
+        vtd_fill_tables(root, context, context_phys, domain.root_phys);
+        if (has_log_reader) {
+            status = add_log_reader(root, context, limit, max_page_size, holes, ring_phys, ring_size);
+        }
+    }
     if (kstatus_failed(status)) {
         puts("[vtd] ERROR: Could not build the DMA remapping tables: ");
         puts(kstatus_str(status));
         puts("\n");
         return status;
     }
-    vtd_fill_tables(phys_to_virt(*root_phys), phys_to_virt(context_phys), context_phys, domain.root_phys);
 
     puts("[vtd] guest 0's domain: identity map of [0, ");
     puthex(limit);
@@ -258,6 +291,13 @@ static kstatus_t build_tables(uint32_t host_addr_bits, const phys_holes_t *holes
     puts(" ranges and the interrupt range, largest page ");
     putdec(max_page_size / 1024);
     puts(" KiB\n");
+    if (has_log_reader) {
+        puts("[vtd] ");
+        put_source(LOG_READER_SOURCE);
+        puts("'s domain: guest 0's, plus the log ring at ");
+        puthex(ring_phys);
+        puts(", read-only\n");
+    }
     return KSTATUS_SUCCESS;
 }
 
@@ -321,11 +361,12 @@ static kstatus_t start_unit(const vtd_unit_t *unit, uint64_t root_phys) {
     return status;
 }
 
-kstatus_t vtd_init(const acpi_platform_t *platform, const phys_holes_t *holes) {
+kstatus_t vtd_init(const acpi_platform_t *platform, const phys_holes_t *holes, uint64_t ring_phys,
+                   uint64_t ring_size) {
     kstatus_t status = find_units(platform);
     uint64_t root_phys = 0;
     if (kstatus_succeeded(status)) {
-        status = build_tables(platform->dmar.host_addr_width, holes, &root_phys);
+        status = build_tables(platform->dmar.host_addr_width, holes, ring_phys, ring_size, &root_phys);
     }
     if (kstatus_failed(status)) {
         return status;

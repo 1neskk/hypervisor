@@ -40,6 +40,16 @@ set(CMAKE_ASM_NASM_FLAGS_DEBUG   "-g -F dwarf")
 set(CMAKE_ASM_NASM_FLAGS_RELEASE "")
 set(CMAKE_ASM_NASM_FLAGS_ASAN    "-g -F dwarf")
 
+set(LOG_READER "07:00.0" CACHE STRING "PCI address of the card that reads the log ring over DMA, or empty for none")
+if("${LOG_READER}" STREQUAL "")
+  set(log_reader_source 0) # 00:00.0 is the host bridge, so 0 can mean none
+elseif(LOG_READER MATCHES "^([0-9a-fA-F][0-9a-fA-F]):([01][0-9a-fA-F])\\.([0-7])$")
+  math(EXPR log_reader_source "0x${CMAKE_MATCH_1} << 8 | 0x${CMAKE_MATCH_2} << 3 | ${CMAKE_MATCH_3}"
+    OUTPUT_FORMAT HEXADECIMAL)
+else()
+  message(FATAL_ERROR "LOG_READER is '${LOG_READER}'; expected a PCI address such as 07:00.0, or nothing.")
+endif()
+
 set(LINKER_SCRIPT ${CMAKE_CURRENT_SOURCE_DIR}/link.ld)
 
 add_executable(kernel
@@ -132,6 +142,10 @@ target_compile_options(kernel PRIVATE
     # in front of the first function of the image or asm entry points.
     -fno-sanitize=function
   >
+)
+
+set_source_files_properties(src/vtd/vtd.c PROPERTIES
+  COMPILE_DEFINITIONS LOG_READER_SOURCE=${log_reader_source}
 )
 
 set_source_files_properties(src/sanitizers/kasan.c src/sanitizers/ubsan.c src/log/hvlog.c

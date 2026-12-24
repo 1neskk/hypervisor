@@ -133,8 +133,8 @@ static pagetable_t new_tree(const pt_format_t *format, uint64_t max_page_size) {
 }
 
 // Sums the leaves of a table that maps [base, base + 512 << shift). Every leaf is
-// an identity map with R and W and no other bit.
-static uint64_t sum_leaves(const uint64_t *table, int shift, uint64_t base) {
+// an identity map with R and no other bit, plus W outside read_only.
+static uint64_t sum_leaves(const uint64_t *table, int shift, uint64_t base, phys_hole_t read_only) {
     uint64_t mapped = 0;
     for (uint64_t i = 0; i < 512; i++) {
         uint64_t entry = table[i];
@@ -143,14 +143,30 @@ static uint64_t sum_leaves(const uint64_t *table, int shift, uint64_t base) {
             continue;
         }
         if (shift == 12 || (entry & PTE_HUGE)) {
-            CHECK_EQ(entry, start | 0x3 | (shift == 12 ? 0 : PTE_HUGE));
+            uint64_t rights = start - read_only.base < read_only.size ? 0x1 : 0x3;
+            CHECK_EQ(entry, start | rights | (shift == 12 ? 0 : PTE_HUGE));
             mapped += 1ull << shift;
         } else {
             CHECK_EQ(entry & ~PTE_ADDR_MASK, 0x3);
-            mapped += sum_leaves(arena_virt(entry & PTE_ADDR_MASK), shift - 9, start);
+            mapped += sum_leaves(arena_virt(entry & PTE_ADDR_MASK), shift - 9, start, read_only);
         }
     }
     return mapped;
+}
+
+// What a device may do at addr: R in bit 0 and W in bit 1, which every entry on the
+// walk has to allow. 0 if nothing is mapped.
+static uint64_t rights_at(const pagetable_t *domain, uint64_t addr) {
+    const uint64_t *table = domain->root;
+    uint64_t rights = 0x3;
+    for (int shift = 39;; shift -= 9) {
+        uint64_t entry = table[(addr >> shift) & 511];
+        rights &= entry;
+        if (rights == 0 || shift == 12 || (entry & PTE_HUGE)) {
+            return rights;
+        }
+        table = arena_virt(entry & PTE_ADDR_MASK);
+    }
 }
 
 static bool is_mapped(const pagetable_t *domain, uint64_t addr) {
@@ -182,7 +198,7 @@ static void test_domain(void) {
         uint64_t end = i == 0 ? limit : 16 * GiB;
         pagetable_t domain = new_tree(&pt_format_vtd, page_sizes[i]);
         CHECK_EQ(vtd_map_domain(&domain, end, &holes), KSTATUS_SUCCESS);
-        CHECK_EQ(sum_leaves(domain.root, 39, 0), end - left_out);
+        CHECK_EQ(sum_leaves(domain.root, 39, 0, (phys_hole_t){0}), end - left_out);
 
         CHECK(is_mapped(&domain, 0));
         CHECK(is_mapped(&domain, end - 1));
@@ -228,6 +244,97 @@ static void test_domain_refuses(void) {
     CHECK_EQ(vtd_map_domain(&ept, GiB, &none), KSTATUS_INVALID_ARGUMENT);
 }
 
+// The target's log ring: a header page and 1 MiB of text at 8 GiB.
+#define RING_PHYS 0x200000000ull
+#define RING_SIZE 0x101000ull
+#define RING_END  (RING_PHYS + RING_SIZE)
+
+static void test_log_reader(void) {
+    const phys_holes_t holes = {5, {
+        {0x204000000, 64 * MiB},
+        {RING_PHYS, RING_SIZE},
+        {0x6A001000, 3 * PAGE_SIZE},
+        {0xFED90000, PAGE_SIZE},
+        {0xFED91000, PAGE_SIZE},
+    }};
+    const phys_hole_t ring = {RING_PHYS, RING_SIZE};
+    const uint64_t left_out = 64 * MiB + 5 * PAGE_SIZE + MiB; // the ring is mapped
+
+    const uint64_t page_sizes[] = {PAGE_SIZE_1G, PAGE_SIZE_2M};
+    for (size_t i = 0; i < 2; i++) {
+        uint64_t end = i == 0 ? 1ull << 39 : 16 * GiB;
+        pagetable_t domain = new_tree(&pt_format_vtd, page_sizes[i]);
+        CHECK_EQ(vtd_map_log_reader(&domain, end, &holes, RING_PHYS, RING_SIZE), KSTATUS_SUCCESS);
+        CHECK_EQ(sum_leaves(domain.root, 39, 0, ring), end - left_out);
+
+        CHECK_EQ(rights_at(&domain, RING_PHYS - 1), 0x3);
+        for (uint64_t page = RING_PHYS; page < RING_END; page += PAGE_SIZE) {
+            CHECK_EQ(rights_at(&domain, page), 0x1);
+        }
+        CHECK_EQ(rights_at(&domain, RING_END), 0x3);
+
+        CHECK_EQ(rights_at(&domain, 0), 0x3);
+        CHECK_EQ(rights_at(&domain, end - 1), 0x3);
+        CHECK_EQ(rights_at(&domain, 0x203FFFFFF), 0x3);
+        CHECK_EQ(rights_at(&domain, 0x204000000), 0);
+        CHECK_EQ(rights_at(&domain, 0x207FFFFFF), 0);
+        CHECK_EQ(rights_at(&domain, 0x208000000), 0x3);
+        CHECK_EQ(rights_at(&domain, 0x6A000FFF), 0x3);
+        CHECK_EQ(rights_at(&domain, 0x6A001000), 0);
+        CHECK_EQ(rights_at(&domain, 0x6A003FFF), 0);
+        CHECK_EQ(rights_at(&domain, 0x6A004000), 0x3);
+        CHECK_EQ(rights_at(&domain, 0xFED8FFFF), 0x3);
+        CHECK_EQ(rights_at(&domain, 0xFED90000), 0);
+        CHECK_EQ(rights_at(&domain, 0xFED91FFF), 0);
+        CHECK_EQ(rights_at(&domain, 0xFED92000), 0x3);
+        CHECK_EQ(rights_at(&domain, 0xFEDFFFFF), 0x3);
+        CHECK_EQ(rights_at(&domain, 0xFEE00000), 0);
+        CHECK_EQ(rights_at(&domain, 0xFEEFFFFF), 0);
+        CHECK_EQ(rights_at(&domain, 0xFEF00000), 0x3);
+    }
+
+    // The VMM's other blocks can touch the ring on both sides.
+    const phys_holes_t touching = {3, {
+        {RING_PHYS - PAGE_SIZE, PAGE_SIZE},
+        {RING_PHYS, RING_SIZE},
+        {RING_END, PAGE_SIZE},
+    }};
+    pagetable_t domain = new_tree(&pt_format_vtd, PAGE_SIZE_1G);
+    CHECK_EQ(vtd_map_log_reader(&domain, 16 * GiB, &touching, RING_PHYS, RING_SIZE), KSTATUS_SUCCESS);
+    CHECK_EQ(sum_leaves(domain.root, 39, 0, ring), 16 * GiB - 2 * PAGE_SIZE - MiB);
+    CHECK_EQ(rights_at(&domain, RING_PHYS - 1), 0);
+    CHECK_EQ(rights_at(&domain, RING_PHYS), 0x1);
+    CHECK_EQ(rights_at(&domain, RING_END - 1), 0x1);
+    CHECK_EQ(rights_at(&domain, RING_END), 0);
+}
+
+static void test_log_reader_refuses(void) {
+    // Guest 0 could reach a ring that isn't a hole, or that sticks out of one.
+    const phys_holes_t no_ring = {1, {{0x6A001000, 3 * PAGE_SIZE}}};
+    pagetable_t domain = new_tree(&pt_format_vtd, PAGE_SIZE_1G);
+    CHECK_EQ(vtd_map_log_reader(&domain, 16 * GiB, &no_ring, RING_PHYS, RING_SIZE), KSTATUS_ALREADY_EXISTS);
+    const phys_holes_t short_hole = {1, {{RING_PHYS, RING_SIZE - PAGE_SIZE}}};
+    domain = new_tree(&pt_format_vtd, PAGE_SIZE_1G);
+    CHECK_EQ(vtd_map_log_reader(&domain, 16 * GiB, &short_hole, RING_PHYS, RING_SIZE), KSTATUS_ALREADY_EXISTS);
+
+    // Table memory runs out in guest 0's part.
+    const phys_holes_t whole_gib = {2, {{RING_PHYS, RING_SIZE}, {RING_END, GiB - RING_SIZE}}};
+    domain = new_tree(&pt_format_vtd, PAGE_SIZE_1G);
+    arena_limit = 1;
+    CHECK_EQ(vtd_map_log_reader(&domain, 16 * GiB, &whole_gib, RING_PHYS, RING_SIZE), KSTATUS_OUT_OF_MEMORY);
+
+    // And in the ring's, where nothing else in its GiB is mapped, so it needs two more.
+    domain = new_tree(&pt_format_vtd, PAGE_SIZE_1G);
+    CHECK_EQ(vtd_map_domain(&domain, 16 * GiB, &whole_gib), KSTATUS_SUCCESS);
+    uint32_t without_ring = arena_used;
+    for (uint32_t extra = 0; extra <= 2; extra++) {
+        domain = new_tree(&pt_format_vtd, PAGE_SIZE_1G);
+        arena_limit = without_ring + extra;
+        CHECK_EQ(vtd_map_log_reader(&domain, 16 * GiB, &whole_gib, RING_PHYS, RING_SIZE),
+                 extra < 2 ? KSTATUS_OUT_OF_MEMORY : KSTATUS_SUCCESS);
+    }
+}
+
 static void test_fill_tables(void) {
     static vtd_entry_t root[VTD_TABLE_ENTRIES], context[VTD_TABLE_ENTRIES];
     memset(root, 0xFF, sizeof root);
@@ -238,6 +345,36 @@ static void test_fill_tables(void) {
         CHECK_EQ(root[i].high, 0);
         CHECK_EQ(context[i].low, 0x7ABCDE001); // P, no FPD, TT = 00
         CHECK_EQ(context[i].high, 0x102);      // AW = 010b, domain 1
+    }
+}
+
+static void test_move_device(void) {
+    static vtd_entry_t root[VTD_TABLE_ENTRIES], shared[VTD_TABLE_ENTRIES], context[VTD_TABLE_ENTRIES];
+    const struct {
+        uint16_t source;
+        uint32_t bus;
+        uint32_t entry; // device in bits 7:3, function in 2:0
+    } devices[] = {
+        {0x0700, 0x07, 0x00}, // 07:00.0
+        {0x3AFD, 0x3A, 0xFD}, // 3a:1f.5
+    };
+    for (size_t d = 0; d < sizeof(devices) / sizeof(devices[0]); d++) {
+        // No two entries are alike, so one that ends up elsewhere shows.
+        for (uint64_t i = 0; i < VTD_TABLE_ENTRIES; i++) {
+            root[i] = (vtd_entry_t){0x100000001 + i * PAGE_SIZE, 0};
+            shared[i] = (vtd_entry_t){0x7ABCDE001, 0x1002 + (i << 8)};
+        }
+        memset(context, 0xFF, sizeof context);
+
+        vtd_move_device(root, shared, context, 0x234567000, devices[d].source, VTD_DOMAIN_LOG_READER, 0x345678000);
+        for (uint64_t i = 0; i < VTD_TABLE_ENTRIES; i++) {
+            CHECK_EQ(root[i].low, i == devices[d].bus ? 0x234567001 : 0x100000001 + i * PAGE_SIZE);
+            CHECK_EQ(root[i].high, 0);
+            CHECK_EQ(shared[i].low, 0x7ABCDE001);
+            CHECK_EQ(shared[i].high, 0x1002 + (i << 8));
+            CHECK_EQ(context[i].low, i == devices[d].entry ? 0x345678001 : 0x7ABCDE001);
+            CHECK_EQ(context[i].high, i == devices[d].entry ? 0x202 : 0x1002 + (i << 8)); // AW = 010b, domain 2
+        }
     }
 }
 
@@ -318,7 +455,10 @@ int main(void) {
     test_caps_refuses();
     test_domain();
     test_domain_refuses();
+    test_log_reader();
+    test_log_reader_refuses();
     test_fill_tables();
+    test_move_device();
     test_decode_fault();
     test_fault_text();
     test_fault_filter();

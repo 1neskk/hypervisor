@@ -53,6 +53,7 @@ kstatus_t kernel_init(boot_info_t *boot_info, uint64_t rsp, uint64_t cr3) {
         && kstatus_failed(hvlog_attach(phys_to_virt(boot_info->log_phys), boot_info->log_size))) {
         puts("[kernel] WARNING: boot_info names a log ring, but it is not valid.\n");
     }
+    uint64_t ring_phys = hvlog_attached() ? boot_info->log_phys : 0;
 
     kv("[kernel] boot_info    ", (uint64_t)boot_info);
     kv("[kernel] rsp          ", rsp);
@@ -66,7 +67,7 @@ kstatus_t kernel_init(boot_info_t *boot_info, uint64_t rsp, uint64_t cr3) {
     kv("[kernel] fb base      ", boot_info->framebuffer.base);
     kv("[kernel] fb res       ", ((uint64_t)boot_info->framebuffer.width) << 32 | boot_info->framebuffer.height);
     kv("[kernel] fb pitch/bpp ", ((uint64_t)boot_info->framebuffer.pitch) << 32 | boot_info->framebuffer.bpp);
-    kv("[kernel] log ring     ", hvlog_attached() ? boot_info->log_phys : 0);
+    kv("[kernel] log ring     ", ring_phys);
 
     for (int32_t i = 0; i < 512; i++) {
         if (bss_probe[i]) {
@@ -149,7 +150,7 @@ kstatus_t kernel_init(boot_info_t *boot_info, uint64_t rsp, uint64_t cr3) {
         return status;
     }
 
-    status = vtd_init(acpi_platform(), &holes);
+    status = vtd_init(acpi_platform(), &holes, ring_phys, boot_info->log_size);
     if (kstatus_failed(status)) {
         return status;
     }

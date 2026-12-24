@@ -22,18 +22,18 @@ design, with the goals, non-goals, invariants, risks and milestone plan.
 ## Status
 
 The project is early-stage and **not yet usable as a hypervisor**. It runs one guest and
-has no world switch or device passthrough yet. The kernel boots from the UEFI
-loader, programs the UART, loads the boot CPU's own GDT, TSS and IST stacks, and
-installs the IDT. It brings up the frame allocator, page tables and heap over the
-loader-reserved memory pool. It reads the ACPI MADT, FADT, MCFG and DMAR, prepares a
-per-CPU area for every processor, and reports the CPU's VMX capabilities over serial.
-The loader keeps boot services running and enters the kernel on every processor through
-MP Services. Each processor runs VMXON and resumes the loader as guest 0 under an
-identity EPT that leaves out the VMM's memory. VT-d DMA remapping keeps every device out
-of that memory too. The VMM denies and logs any access the guest or a device tries
-there. It traps the IPIs an OS sends and emulates INIT and SIPI, so the OS starts its
-processors the usual way. The loader then returns to the firmware's boot manager, which
-boots the next boot option as guest 0.
+has no world switch or device passthrough yet. The kernel boots from the UEFI loader,
+programs the UART, loads the boot CPU's own GDT, TSS and IST stacks, and installs the
+IDT. It brings up the frame allocator, page tables and heap over the loader-reserved
+memory pool. It reads the ACPI MADT, FADT, MCFG and DMAR, prepares a per-CPU area for
+every processor, and reports the CPU's VMX capabilities over serial. The loader keeps
+boot services running and enters the kernel on every processor through MP Services. Each
+processor runs VMXON and resumes the loader as guest 0 under an identity EPT that leaves
+out the VMM's memory. VT-d DMA remapping keeps every device out of that memory too,
+except that one debug card may read the log ring. The VMM denies and logs any other
+access the guest or a device tries there. It traps the IPIs an OS sends and emulates
+INIT and SIPI, so the OS starts its processors the usual way. The loader then returns to
+the firmware's boot manager, which boots the next boot option as guest 0.
 
 M1 to M4 have run on the target machine as well as in QEMU. Arch boots through GRUB with
 all 20 CPUs, in QEMU and on the target. Windows boots on the target, and has run a game
@@ -191,8 +191,11 @@ The `asan` kernel preset links a small in-kernel sanitizer runtime, in
 - **RAM log ring.** The loader and the kernel also append every log byte to a ring that
   the loader reserves in RAM. The kernel side is `src/log/hvlog.[ch]`. A second machine
   reads the ring live over PCIe DMA with a PCILeech FPGA and `tools/hvlog_tail.py`,
-  which needs `leechcorepyc`. Once the VMM turns VT-d on, it blocks those reads until the
-  next reset. Leave the reader running over the reset, and it prints what it missed.
+  which needs `leechcorepyc`. VT-d lets one card read the ring, and only read it. That
+  is the card at `07:00.0`, unless you configure the build with
+  `CMAKE_ARGS=-DLOG_READER=bb:dd.f`, after `make clean`. If the reader stops once VT-d
+  is on, look for blocked DMA in the log, which names the card's address. Leave the
+  reader running over a reset to get that log.
   `--prev` includes the previous run's tail.
   `--nmi` makes a hung kernel print its exception report, with RIP and the registers,
   into the ring before it halts. Once the boot processor runs guest 0, the NMI goes to

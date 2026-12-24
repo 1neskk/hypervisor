@@ -1,4 +1,5 @@
 #include "vtd/remap.h"
+#include "mem.h"
 #include "vtd/regs.h"
 
 // Later versions ignore the invalidation registers.
@@ -52,14 +53,38 @@ kstatus_t vtd_map_domain(pagetable_t *domain, uint64_t limit, const phys_holes_t
     return status;
 }
 
+kstatus_t vtd_map_log_reader(pagetable_t *domain, uint64_t limit, const phys_holes_t *holes, uint64_t ring_phys,
+                             uint64_t ring_size) {
+    kstatus_t status = vtd_map_domain(domain, limit, holes);
+    if (kstatus_succeeded(status)) {
+        status = pagetable_map(domain, ring_phys, ring_phys, ring_size, SSPTE_READ);
+    }
+    return status;
+}
+
+static vtd_entry_t root_entry(uint64_t context_phys) {
+    return (vtd_entry_t){.low = context_phys | VTD_ROOT_PRESENT};
+}
+
+static vtd_entry_t context_entry(uint64_t domain, uint64_t domain_root_phys) {
+    return (vtd_entry_t){
+        .low = domain_root_phys | VTD_CONTEXT_PRESENT,
+        .high = VTD_CONTEXT_HIGH_AW_4LEVEL | (domain << VTD_CONTEXT_HIGH_DID_SHIFT),
+    };
+}
+
 void vtd_fill_tables(vtd_entry_t *root, vtd_entry_t *context, uint64_t context_phys, uint64_t domain_root_phys) {
     for (uint32_t i = 0; i < VTD_TABLE_ENTRIES; i++) {
-        context[i] = (vtd_entry_t){
-            .low = domain_root_phys | VTD_CONTEXT_PRESENT,
-            .high = VTD_CONTEXT_HIGH_AW_4LEVEL | (VTD_DOMAIN_GUEST0 << VTD_CONTEXT_HIGH_DID_SHIFT),
-        };
-        root[i] = (vtd_entry_t){.low = context_phys | VTD_ROOT_PRESENT};
+        context[i] = context_entry(VTD_DOMAIN_GUEST0, domain_root_phys);
+        root[i] = root_entry(context_phys);
     }
+}
+
+void vtd_move_device(vtd_entry_t *root, const vtd_entry_t *shared, vtd_entry_t *context, uint64_t context_phys,
+                     uint16_t source, uint64_t domain, uint64_t domain_root_phys) {
+    memcpy(context, shared, PAGE_SIZE);
+    context[source & 0xFF] = context_entry(domain, domain_root_phys);
+    root[source >> 8] = root_entry(context_phys);
 }
 
 vtd_fault_t vtd_decode_fault(uint64_t low, uint64_t high) {
