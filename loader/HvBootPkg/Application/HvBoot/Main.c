@@ -40,6 +40,8 @@ EFI_STATUS EFIAPI UefiMain(
     EFI_PHYSICAL_ADDRESS  VmmPool;
     EFI_PHYSICAL_ADDRESS  Log;
     BOOLEAN               LogKept;
+    EFI_PHYSICAL_ADDRESS  ApicAccess;
+    BOOT_GUEST1           Guest1;
 
     gBS->SetWatchdogTimer (0, 0, 0, NULL);
 
@@ -69,7 +71,7 @@ EFI_STATUS EFIAPI UefiMain(
         return EFI_UNSUPPORTED;
     }
 
-    Status = LoadKernelFile (ImageHandle, KERNEL_PATH, &File, &FileSize);
+    Status = LoadFile (ImageHandle, KERNEL_PATH, &File, &FileSize);
     if (EFI_ERROR (Status)) {
         LogPrint (DEBUG_ERROR, "Failed to read %s: %r\n", KERNEL_PATH, Status);
         return Status;
@@ -94,6 +96,14 @@ EFI_STATUS EFIAPI UefiMain(
         LogPrint (DEBUG_ERROR, "Failed to reserve the VMM pool: %r\n", Status);
         return Status;
     }
+
+    Status = BlockAllocate (BootMemApicAccess, AllocateAnyPages, 1, &ApicAccess);
+    if (EFI_ERROR (Status)) {
+        LogPrint (DEBUG_ERROR, "Failed to reserve the APIC-access page: %r\n", Status);
+        return Status;
+    }
+
+    Guest1Load (ImageHandle, &Guest1);
 
     // A missing framebuffer is not fatal (headless machines).
     Status = CollectFramebuffer (&Framebuffer);
@@ -123,7 +133,7 @@ EFI_STATUS EFIAPI UefiMain(
         return Status;
     }
 
-    Status = HandoffFill (&Handoff, &Kernel, &Framebuffer, AcpiRsdp, VmmPool, Log);
+    Status = HandoffFill (&Handoff, &Kernel, &Framebuffer, AcpiRsdp, VmmPool, Log, ApicAccess, &Guest1);
     if (EFI_ERROR (Status)) {
         LogPrint (DEBUG_ERROR, "Failed to fill in BOOT_INFO: %r\n", Status);
         return Status;

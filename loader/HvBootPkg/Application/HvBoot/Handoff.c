@@ -15,7 +15,7 @@
 #define BLOCK_REGION_SLACK  (2 * HVBOOT_MAX_BLOCKS)
 
 // The caller frees *Map with FreePool().
-STATIC EFI_STATUS GetMemoryMapCopy(
+EFI_STATUS GetMemoryMapCopy(
     OUT EFI_MEMORY_DESCRIPTOR  **Map,
     OUT UINTN                  *MapSize,
     OUT UINTN                  *DescriptorSize
@@ -371,7 +371,9 @@ EFI_STATUS HandoffFill(
     IN CONST BOOT_FRAMEBUFFER  *Framebuffer,
     IN UINT64                  AcpiRsdp,
     IN EFI_PHYSICAL_ADDRESS    VmmPool,
-    IN EFI_PHYSICAL_ADDRESS    Log
+    IN EFI_PHYSICAL_ADDRESS    Log,
+    IN EFI_PHYSICAL_ADDRESS    ApicAccess,
+    IN CONST BOOT_GUEST1       *Guest1
 )
 {
     EFI_STATUS  Status;
@@ -411,6 +413,8 @@ EFI_STATUS HandoffFill(
     BootInfo->VmmPoolSize = VMM_POOL_SIZE;
     BootInfo->LogPhys = Log;
     BootInfo->LogSize = (Log != 0) ? HVLOG_TOTAL_SIZE : 0;
+    BootInfo->ApicAccessPhys = ApicAccess;
+    CopyMem (&BootInfo->Guest1, Guest1, sizeof (BOOT_GUEST1));
 
     LogPrint (
         DEBUG_INFO,

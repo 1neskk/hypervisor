@@ -1,4 +1,5 @@
 #include <Uefi.h>
+#include <Library/BaseMemoryLib.h>
 #include <Library/DebugLib.h>
 #include <Library/FileHandleLib.h>
 #include <Library/MemoryAllocationLib.h>
@@ -10,7 +11,7 @@
 
 // Reads Path from the volume this image was loaded from. The caller frees *Buffer
 // with FreePool().
-EFI_STATUS LoadKernelFile(
+EFI_STATUS LoadFile(
     IN  EFI_HANDLE  ImageHandle,
     IN  CHAR16      *Path,
     OUT VOID        **Buffer,
@@ -81,5 +82,35 @@ EFI_STATUS LoadKernelFile(
 
 Close:
     FileHandleClose (File);
+    return Status;
+}
+
+// Reads the file into a block that the kernel gets. The file goes through a pool
+// buffer, because a storage driver may not reach a block above 4 GiB.
+EFI_STATUS LoadFileToBlock(
+    IN  EFI_HANDLE        ImageHandle,
+    IN  CHAR16            *Path,
+    IN  BOOT_MEMORY_TYPE  Type,
+    OUT BOOT_RANGE        *Range
+)
+{
+    EFI_STATUS            Status;
+    VOID                  *Data;
+    UINTN                 Size;
+    EFI_PHYSICAL_ADDRESS  Block;
+
+    Status = LoadFile (ImageHandle, Path, &Data, &Size);
+    if (EFI_ERROR (Status)) {
+        return Status;
+    }
+
+    Status = BlockAllocateHigh (Type, EFI_SIZE_TO_PAGES (Size), &Block);
+    if (!EFI_ERROR (Status)) {
+        CopyMem ((VOID *)(UINTN)Block, Data, Size);
+        Range->Phys = Block;
+        Range->Size = Size;
+    }
+
+    FreePool (Data);
     return Status;
 }

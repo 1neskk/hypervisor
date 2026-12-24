@@ -1,5 +1,6 @@
 #include <Uefi.h>
 #include <Library/DebugLib.h>
+#include <Library/MemoryAllocationLib.h>
 #include <Library/UefiBootServicesTableLib.h>
 
 #include "HvBoot.h"
@@ -61,6 +62,87 @@ EFI_STATUS BlockAllocate(
     mBlocks[mBlockCount].Type = Type;
     mBlockCount++;
     return EFI_SUCCESS;
+}
+
+// The size of the largest free block in [Low, High), or 0.
+UINT64 LargestFreeBlock(
+    IN  UINT64                Low,
+    IN  UINT64                High,
+    OUT EFI_PHYSICAL_ADDRESS  *Base
+)
+{
+    EFI_MEMORY_DESCRIPTOR  *Map;
+    EFI_MEMORY_DESCRIPTOR  *Descriptor;
+    UINTN                  MapSize;
+    UINTN                  DescriptorSize;
+    UINTN                  Offset;
+    UINT64                 Start;
+    UINT64                 End;
+    UINT64                 Largest;
+
+    if (EFI_ERROR (GetMemoryMapCopy (&Map, &MapSize, &DescriptorSize))) {
+        return 0;
+    }
+
+    Largest = 0;
+    for (Offset = 0; Offset < MapSize; Offset += DescriptorSize) {
+        Descriptor = (EFI_MEMORY_DESCRIPTOR *)((UINT8 *)Map + Offset);
+        if (Descriptor->Type != EfiConventionalMemory) {
+            continue;
+        }
+
+        Start = MAX (Low, Descriptor->PhysicalStart);
+        End = MIN (High, Descriptor->PhysicalStart + EFI_PAGES_TO_SIZE ((UINTN)Descriptor->NumberOfPages));
+        if (Start < End && End - Start > Largest) {
+            Largest = End - Start;
+            *Base = Start;
+        }
+    }
+
+    FreePool (Map);
+    return Largest;
+}
+
+// Allocates above 4 GiB if there is room. UEFI prefers the memory below, and that
+// is all that boot loaders such as GRUB can use.
+EFI_STATUS BlockAllocateHigh(
+    IN  BOOT_MEMORY_TYPE      Type,
+    IN  UINTN                 Pages,
+    OUT EFI_PHYSICAL_ADDRESS  *Address
+)
+{
+    EFI_PHYSICAL_ADDRESS  Base;
+    UINT64                Free;
+
+    Free = LargestFreeBlock (SIZE_4GB, MAX_UINT64, &Base);
+    if (Free >= EFI_PAGES_TO_SIZE (Pages)) {
+        *Address = Base + Free - EFI_PAGES_TO_SIZE (Pages);
+        if (!EFI_ERROR (BlockAllocate (Type, AllocateAddress, Pages, Address))) {
+            return EFI_SUCCESS;
+        }
+    }
+
+    return BlockAllocate (Type, AllocateAnyPages, Pages, Address);
+}
+
+// Gives back every block of that type.
+VOID BlockFreeAll(
+    IN BOOT_MEMORY_TYPE  Type
+)
+{
+    UINTN  Index;
+    UINTN  Kept;
+
+    Kept = 0;
+    for (Index = 0; Index < mBlockCount; Index++) {
+        if (mBlocks[Index].Type == Type) {
+            gBS->FreePages (mBlocks[Index].Base, EFI_SIZE_TO_PAGES (mBlocks[Index].Length));
+        } else {
+            mBlocks[Kept++] = mBlocks[Index];
+        }
+    }
+
+    mBlockCount = Kept;
 }
 
 // Calls no boot service.

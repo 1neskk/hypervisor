@@ -10,6 +10,7 @@
   HvBoot.h
   Elf64.h
   Main.c
+  Config.c
   File.c
   Elf.c
   Paging.c

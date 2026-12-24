@@ -10,6 +10,7 @@
 
 // On the volume the bootloader was started from.
 #define KERNEL_PATH  L"\\kernel.elf"
+#define CONFIG_PATH  L"\\hv.cfg"
 
 // Reserved memory is the one type no OS uses, and BOOT_INFO's map tells the
 // blocks apart. The types from 0x80000000 up make some firmware fault in
@@ -65,11 +66,24 @@ typedef struct {
 } KERNEL_ENTRY;
 
 // File.c
-EFI_STATUS LoadKernelFile(
+EFI_STATUS LoadFile(
     IN  EFI_HANDLE  ImageHandle,
     IN  CHAR16      *Path,
     OUT VOID        **Buffer,
     OUT UINTN       *Size
+);
+
+EFI_STATUS LoadFileToBlock(
+    IN  EFI_HANDLE        ImageHandle,
+    IN  CHAR16            *Path,
+    IN  BOOT_MEMORY_TYPE  Type,
+    OUT BOOT_RANGE        *Range
+);
+
+// Config.c
+VOID Guest1Load(
+    IN  EFI_HANDLE   ImageHandle,
+    OUT BOOT_GUEST1  *Guest1
 );
 
 // Elf.c
@@ -90,6 +104,22 @@ EFI_STATUS BlockAllocate(
     IN     EFI_ALLOCATE_TYPE     AllocateType,
     IN     UINTN                 Pages,
     IN OUT EFI_PHYSICAL_ADDRESS  *Address
+);
+
+EFI_STATUS BlockAllocateHigh(
+    IN  BOOT_MEMORY_TYPE      Type,
+    IN  UINTN                 Pages,
+    OUT EFI_PHYSICAL_ADDRESS  *Address
+);
+
+UINT64 LargestFreeBlock(
+    IN  UINT64                Low,
+    IN  UINT64                High,
+    OUT EFI_PHYSICAL_ADDRESS  *Base
+);
+
+VOID BlockFreeAll(
+    IN BOOT_MEMORY_TYPE  Type
 );
 
 CONST HVBOOT_BLOCK *BlockList(
@@ -125,6 +155,12 @@ UINT64 FindRsdp(
 );
 
 // Handoff.c
+EFI_STATUS GetMemoryMapCopy(
+    OUT EFI_MEMORY_DESCRIPTOR  **Map,
+    OUT UINTN                  *MapSize,
+    OUT UINTN                  *DescriptorSize
+);
+
 EFI_STATUS GetMaxPhysicalAddress(
     IN  CONST BOOT_FRAMEBUFFER  *Framebuffer,
     OUT UINT64                  *MaxPhys
@@ -144,7 +180,9 @@ EFI_STATUS HandoffFill(
     IN CONST BOOT_FRAMEBUFFER  *Framebuffer,
     IN UINT64                  AcpiRsdp,
     IN EFI_PHYSICAL_ADDRESS    VmmPool,
-    IN EFI_PHYSICAL_ADDRESS    Log
+    IN EFI_PHYSICAL_ADDRESS    Log,
+    IN EFI_PHYSICAL_ADDRESS    ApicAccess,
+    IN CONST BOOT_GUEST1       *Guest1
 );
 
 EFI_STATUS CheckBlocksReserved(

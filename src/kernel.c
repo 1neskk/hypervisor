@@ -179,7 +179,8 @@ kstatus_t kernel_init_ap(void) {
 
 static bool vmm_block(uint32_t type) {
     return type == boot_mem_type_kernel || type == boot_mem_type_page_table || type == boot_mem_type_boot_data
-           || type == boot_mem_type_vmm_pool || type == boot_mem_type_log;
+           || type == boot_mem_type_vmm_pool || type == boot_mem_type_log || type == boot_mem_type_apic_access
+           || type == boot_mem_type_guest1_ram || type == boot_mem_type_guest1_image;
 }
 
 // Guest 0 owns everything except the blocks hvboot gave the VMM (invariant 6) and

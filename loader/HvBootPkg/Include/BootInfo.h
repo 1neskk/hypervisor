@@ -12,7 +12,7 @@ typedef uint32_t  UINT32;
 #endif
 
 #define BOOT_INFO_MAGIC    0x4F464E49544F4F42ULL  // "BOOTINFO"
-#define BOOT_INFO_VERSION  5                      // 5: runs on every CPU with boot services up, and resumes the caller as guest 0
+#define BOOT_INFO_VERSION  6                      // 6: the APIC-access page and guest 1
 
 typedef enum {
   BootMemUsable,
@@ -26,7 +26,10 @@ typedef enum {
   BootMemBootData,                // BOOT_INFO, this memory map and the kernel stack
   BootMemRuntimeServices,         // UEFI runtime services code/data
   BootMemVmmPool,                 // the VMM's memory pool
-  BootMemLog                      // the debug log ring (HvLog.h)
+  BootMemLog,                     // the debug log ring (HvLog.h)
+  BootMemApicAccess,              // the page that the VMCSs' APIC-access address names
+  BootMemGuest1Ram,               // guest 1's own memory
+  BootMemGuest1Image              // guest 1's kernel, initramfs and command line
 } BOOT_MEMORY_TYPE;
 
 typedef struct {
@@ -48,6 +51,20 @@ typedef struct {
   UINT32  BlueMask;
   UINT32  ReservedMask;
 } BOOT_FRAMEBUFFER;
+
+typedef struct {
+  UINT64  Phys;
+  UINT64  Size;                   // bytes, 0 if there is none
+} BOOT_RANGE;
+
+// What hv.cfg asked for. All sizes are 0 without a valid hv.cfg.
+typedef struct {
+  BOOT_RANGE  LowRam;             // below 4 GiB
+  BOOT_RANGE  HighRam;            // anywhere
+  BOOT_RANGE  Kernel;             // the file as it is on disk, like the two below
+  BOOT_RANGE  Initramfs;
+  BOOT_RANGE  CommandLine;        // no terminating 0
+} BOOT_GUEST1;
 
 typedef struct {
   UINT64              Magic;
@@ -72,6 +89,9 @@ typedef struct {
 
   UINT64              LogPhys;    // physical, 0 if there is no log ring
   UINT64              LogSize;    // bytes, header page included
+
+  UINT64              ApicAccessPhys; // physical, one page
+  BOOT_GUEST1         Guest1;
 } BOOT_INFO;
 
 // CPUID leaf VMM_CPUID_LEAF returns "ElfKernelVMM" in EBX, ECX and EDX, so hvboot
@@ -112,9 +132,10 @@ typedef struct {
 
 _Static_assert (sizeof (BOOT_MEMORY_REGION) == 24, "BOOT_MEMORY_REGION layout changed");
 _Static_assert (sizeof (BOOT_FRAMEBUFFER) == 48, "BOOT_FRAMEBUFFER layout changed");
-_Static_assert (sizeof (BOOT_INFO) == 152, "BOOT_INFO layout changed");
+_Static_assert (sizeof (BOOT_INFO) == 240, "BOOT_INFO layout changed");
 _Static_assert (BootMemVmmPool == 10, "BOOT_MEMORY_TYPE values changed");
 _Static_assert (BootMemLog == 11, "BOOT_MEMORY_TYPE values changed");
+_Static_assert (BootMemGuest1Image == 14, "BOOT_MEMORY_TYPE values changed");
 _Static_assert (sizeof (BOOT_CALLER_STATE) == 104, "BOOT_CALLER_STATE layout changed");
 
 #endif // HVBOOT_BOOT_INFO_H_

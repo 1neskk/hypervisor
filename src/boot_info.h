@@ -4,7 +4,7 @@
 #include <stdint.h>
 
 #define BOOT_INFO_MAGIC 0x4F464E49544F4F42ULL // BOOTINFO
-#define BOOT_INFO_VERSION 5 // 5: entered on every CPU with boot services running; resumes the caller as guest 0
+#define BOOT_INFO_VERSION 6 // 6: the APIC-access page and guest 1
 
 typedef enum {
     boot_mem_type_usable,
@@ -18,7 +18,10 @@ typedef enum {
     boot_mem_type_boot_data,
     boot_mem_type_runtime_services,
     boot_mem_type_vmm_pool,
-    boot_mem_type_log
+    boot_mem_type_log,
+    boot_mem_type_apic_access,
+    boot_mem_type_guest1_ram,
+    boot_mem_type_guest1_image
 } boot_mem_type_t;
 
 typedef struct {
@@ -40,6 +43,20 @@ typedef struct {
     uint32_t blue_mask;
     uint32_t reserved_mask;
 } boot_framebuffer_t;
+
+typedef struct {
+    uint64_t phys;
+    uint64_t size;          // bytes, 0 if there is none
+} boot_range_t;
+
+// What hv.cfg asked for. All sizes are 0 without a valid hv.cfg.
+typedef struct {
+    boot_range_t low_ram;   // below 4 GiB
+    boot_range_t high_ram;  // anywhere
+    boot_range_t kernel;    // the bzImage as read from the disk, like the two below
+    boot_range_t initramfs;
+    boot_range_t cmdline;   // no terminating 0
+} boot_guest1_t;
 
 typedef struct {
     uint64_t magic;
@@ -64,6 +81,9 @@ typedef struct {
 
     uint64_t log_phys;      // Physical address of the log ring, 0 if none
     uint64_t log_size;      // bytes, header page included
+
+    uint64_t apic_access_phys; // one page, which the VMCSs' APIC-access address names
+    boot_guest1_t guest1;
 } boot_info_t;
 
 // CPUID leaf VMM_CPUID_LEAF returns "ElfKernelVMM" in EBX, ECX and EDX, so a
@@ -99,16 +119,18 @@ typedef struct __attribute__((packed)) {
 // drift breaks the build instead of the boot.
 _Static_assert(sizeof(boot_mem_region_t)            == 24, "boot_mem_region_t size");
 _Static_assert(sizeof(boot_framebuffer_t)           == 48, "boot_framebuffer_t size");
-_Static_assert(sizeof(boot_info_t)                  == 152, "boot_info_t size");
+_Static_assert(sizeof(boot_info_t)                  == 240, "boot_info_t size");
 _Static_assert(offsetof(boot_mem_region_t, type)    == 16, "boot_mem_region_t type offset");
 _Static_assert(boot_mem_type_vmm_pool               == 10, "boot_mem_type_t values match BOOT_MEMORY_TYPE");
 _Static_assert(boot_mem_type_log                    == 11, "boot_mem_type_t values match BOOT_MEMORY_TYPE");
+_Static_assert(boot_mem_type_guest1_image           == 14, "boot_mem_type_t values match BOOT_MEMORY_TYPE");
 _Static_assert(offsetof(boot_info_t, hhdm_offset)   == 16, "boot_info_t hhdm_offset offset");
 _Static_assert(offsetof(boot_info_t, mem_map)       == 48, "boot_info_t mem_map offset");
 _Static_assert(offsetof(boot_info_t, framebuffer)   == 64, "boot_info_t framebuffer offset");
 _Static_assert(offsetof(boot_info_t, rsdp)          == 112, "boot_info_t rsdp offset");
 _Static_assert(offsetof(boot_info_t, vmm_pool_phys) == 120, "boot_info_t vmm_pool_phys offset");
 _Static_assert(offsetof(boot_info_t, log_phys)      == 136, "boot_info_t log_phys offset");
+_Static_assert(offsetof(boot_info_t, guest1)        == 160, "boot_info_t guest1 offset");
 _Static_assert(sizeof(boot_caller_state_t)                  == 104, "boot_caller_state_t size");
 _Static_assert(offsetof(boot_caller_state_t, gdtr_limit)    == 24, "SAVE_GDTR in Trampoline.nasm");
 _Static_assert(offsetof(boot_caller_state_t, idtr_limit)    == 40, "SAVE_IDTR in Trampoline.nasm");
