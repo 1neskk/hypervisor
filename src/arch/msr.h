@@ -35,6 +35,37 @@
 #define IA32_FEATURE_CONTROL_VMXON_IN_SMX      (1ull << 1)
 #define IA32_FEATURE_CONTROL_VMXON_OUTSIDE_SMX (1ull << 2)
 
+// SDM Vol. 4, "Architectural MSRs" and "MSRs In the 6th—13th Generation Intel
+// Core Processors"
+#define IA32_PLATFORM_ID           0x017u
+#define MSR_MEMORY_CTRL            0x033u // faults on split and uncached locks
+#define IA32_SPEC_CTRL             0x048u
+#define IA32_PRED_CMD              0x049u
+#define IA32_PRED_CMD_IBPB         (1ull << 0) // drops the indirect branch predictions
+#define IA32_BIOS_SIGN_ID          0x08Bu // the microcode revision
+#define MSR_PLATFORM_INFO          0x0CEu
+#define IA32_UMWAIT_CONTROL        0x0E1u
+#define IA32_ARCH_CAPABILITIES     0x10Au
+#define IA32_FLUSH_CMD             0x10Bu
+#define MSR_MISC_FEATURES_ENABLES  0x140u // CPUID faulting
+#define IA32_MISC_ENABLE           0x1A0u
+#define IA32_MISC_ENABLE_FAST_STRINGS  (1ull << 0)
+#define IA32_MISC_ENABLE_BTS_UNAVAIL   (1ull << 11)
+#define IA32_MISC_ENABLE_PEBS_UNAVAIL  (1ull << 12)
+#define IA32_PERF_GLOBAL_CTRL      0x38Fu
+#define IA32_RTIT_CTL              0x570u // Intel Processor Trace
+#define IA32_XSS                   0xDA0u
+#define IA32_LBR_CTL               0x14CEu // branch recording
+#define IA32_STAR                  0xC0000081u
+#define IA32_LSTAR                 0xC0000082u
+#define IA32_CSTAR                 0xC0000083u
+#define IA32_FMASK                 0xC0000084u
+#define IA32_TSC_AUX               0xC0000103u
+
+// The bits that only say the CPU isn't vulnerable to something. The others announce
+// more MSRs. SDM Vol. 4, "Architectural MSRs", IA32_ARCH_CAPABILITIES
+#define IA32_ARCH_CAPABILITIES_IMMUNITIES 0x400000001D1AE177ull
+
 #define IA32_SYSENTER_CS  0x174u
 #define IA32_SYSENTER_ESP 0x175u
 #define IA32_SYSENTER_EIP 0x176u
@@ -68,6 +99,7 @@
 // SDM Vol. 3A, "Segment Loading Instructions in IA-32e Mode"
 #define IA32_FS_BASE 0xC0000100u
 #define IA32_GS_BASE 0xC0000101u
+#define IA32_KERNEL_GS_BASE 0xC0000102u
 
 // The kernel passes rdmsr(), and host tests pass a fake.
 typedef uint64_t (*msr_read_fn)(uint32_t msr);

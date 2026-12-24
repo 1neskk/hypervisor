@@ -85,6 +85,7 @@ add_executable(kernel
   src/X64/global_descriptor_table.asm
   src/X64/long_mode.asm
   src/arch/mtrr.c
+  src/guest/guest1_policy.c
   src/guest/hpet.c
   src/guest/interrupt.c
   src/guest/ioapic.c
