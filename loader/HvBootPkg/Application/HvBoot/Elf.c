@@ -176,3 +176,33 @@ EFI_STATUS ElfLoad(
 
     return EFI_SUCCESS;
 }
+
+// The PCI function that a validated kernel's note says the VMM keeps, or 0. link.ld
+// drops every other note.
+UINT32 ElfLogReader(
+    IN CONST VOID  *Image,
+    IN UINTN       Size
+)
+{
+    CONST ELF64_EHDR  *Ehdr = Image;
+    CONST ELF64_PHDR  *Phdr;
+    CONST BOOT_NOTE   *Note;
+    UINTN             Index;
+
+    for (Index = 0; Index < Ehdr->e_phnum; Index++) {
+        Phdr = ElfPhdr (Image, Index);
+        if (Phdr->p_type != PT_NOTE || Phdr->p_filesz < sizeof (BOOT_NOTE) ||
+            Phdr->p_offset > Size || Phdr->p_filesz > Size - Phdr->p_offset) {
+            continue;
+        }
+
+        Note = (CONST BOOT_NOTE *)((CONST UINT8 *)Image + Phdr->p_offset);
+        if (Note->NameSize == sizeof (BOOT_NOTE_NAME) && Note->DescSize == sizeof (Note->LogReader) &&
+            Note->Type == BOOT_NOTE_TYPE && CompareMem (Note->Name, BOOT_NOTE_NAME, sizeof (BOOT_NOTE_NAME)) == 0) {
+            return Note->LogReader;
+        }
+    }
+
+    LogPrint (DEBUG_WARN, "%s doesn't say which PCI function the VMM keeps.\n", KERNEL_PATH);
+    return 0;
+}

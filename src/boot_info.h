@@ -86,6 +86,19 @@ typedef struct {
     boot_guest1_t guest1;
 } boot_info_t;
 
+// The one ELF note in kernel.elf. hvboot reads it before the kernel runs, and has the
+// firmware's drivers let go of the function that the VMM keeps.
+// System V ABI, "Note Section"
+#define BOOT_NOTE_NAME "hvboot"
+#define BOOT_NOTE_TYPE 1u
+typedef struct {
+    uint32_t name_size;  // with the terminating 0
+    uint32_t desc_size;  // of log_reader
+    uint32_t type;
+    char     name[8];    // padded to 4 bytes
+    uint32_t log_reader; // PCI requester ID, 0 if there is none
+} boot_note_t;
+
 // CPUID leaf VMM_CPUID_LEAF returns "ElfKernelVMM" in EBX, ECX and EDX, so a
 // second hvboot can tell it is already guest 0. BootInfo.h has the same values.
 #define VMM_CPUID_LEAF          0x40000000u
@@ -120,6 +133,7 @@ typedef struct __attribute__((packed)) {
 _Static_assert(sizeof(boot_mem_region_t)            == 24, "boot_mem_region_t size");
 _Static_assert(sizeof(boot_framebuffer_t)           == 48, "boot_framebuffer_t size");
 _Static_assert(sizeof(boot_info_t)                  == 240, "boot_info_t size");
+_Static_assert(sizeof(boot_note_t)                  == 24, "boot_note_t size");
 _Static_assert(offsetof(boot_mem_region_t, type)    == 16, "boot_mem_region_t type offset");
 _Static_assert(boot_mem_type_vmm_pool               == 10, "boot_mem_type_t values match BOOT_MEMORY_TYPE");
 _Static_assert(boot_mem_type_log                    == 11, "boot_mem_type_t values match BOOT_MEMORY_TYPE");

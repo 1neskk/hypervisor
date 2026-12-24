@@ -10,14 +10,19 @@
 // is named by its requester ID: bus in bits 15:8, device in 7:3, function in 2:0.
 
 #define PCI_BDF(bus, device, function) ((uint16_t)((bus) << 8 | (device) << 3 | (function)))
+#define PCI_DEVICE_MASK                0xFFF8u // the bits that all functions of one device share
+#define PCI_FUNCTION_MASK              0x7u
 
 // PCI Express Base Specification, "Configuration Space Registers"
 #define PCI_VENDOR_ID              0x00u // 16 bits, all ones if there is no function
 #define PCI_COMMAND                0x04u
 #define PCI_COMMAND_MEMORY         (1u << 1)
+#define PCI_COMMAND_BUS_MASTER     (1u << 2)
 #define PCI_STATUS                 0x06u
 #define PCI_STATUS_CAPABILITIES    (1u << 4)
 #define PCI_HEADER_TYPE            0x0Eu
+#define PCI_HEADER_TYPE_MASK       0x7Fu
+#define PCI_HEADER_TYPE_BRIDGE     1u
 #define PCI_HEADER_MULTIFUNCTION   0x80u
 #define PCI_BAR(n)                 (0x10u + 4u * (n))
 #define PCI_BAR_COUNT              6u
@@ -25,6 +30,7 @@
 #define PCI_BAR_TYPE_MASK          0x6u
 #define PCI_BAR_TYPE_64            0x4u
 #define PCI_BAR_ADDRESS_MASK       0xFFFFFFF0u
+#define PCI_SECONDARY_BUS          0x19u // of a bridge
 #define PCI_CAPABILITIES           0x34u
 #define PCI_NO_FUNCTION            0xFFFFu
 #define PCI_CONFIG_SIZE            0x1000u

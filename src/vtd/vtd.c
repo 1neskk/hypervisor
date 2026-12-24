@@ -243,13 +243,14 @@ static kstatus_t alloc_page(uint64_t *phys_out) {
     return pmm_alloc(1, PAGE_SIZE, phys_out);
 }
 
-static kstatus_t add_log_reader(vtd_entry_t *root, const vtd_entry_t *shared, uint64_t limit, uint64_t max_page_size,
-                                const phys_holes_t *holes, uint64_t ring_phys, uint64_t ring_size) {
+// The log reader sees the ring and nothing else, and can't write to it.
+static kstatus_t add_log_reader(vtd_entry_t *root, const vtd_entry_t *shared, uint64_t max_page_size,
+                                uint64_t ring_phys, uint64_t ring_size) {
     pagetable_t domain;
     uint64_t context_phys;
     kstatus_t status = pagetable_new(&domain, &pt_format_vtd, alloc_page, phys_to_virt, max_page_size);
     if (kstatus_succeeded(status)) {
-        status = vtd_map_log_reader(&domain, limit, holes, ring_phys, ring_size);
+        status = pagetable_map(&domain, ring_phys, ring_phys, ring_size, SSPTE_READ);
     }
     if (kstatus_succeeded(status)) {
         status = alloc_page(&context_phys);
@@ -296,7 +297,7 @@ static kstatus_t build_tables(uint32_t host_addr_bits, const phys_holes_t *holes
         vtd_entry_t *context = phys_to_virt(context_phys);
         vtd_fill_tables(root, context, context_phys, domain.root_phys);
         if (has_log_reader) {
-            status = add_log_reader(root, context, limit, max_page_size, holes, ring_phys, ring_size);
+            status = add_log_reader(root, context, max_page_size, ring_phys, ring_size);
         }
     }
     if (kstatus_failed(status)) {
@@ -316,7 +317,7 @@ static kstatus_t build_tables(uint32_t host_addr_bits, const phys_holes_t *holes
     if (has_log_reader) {
         puts("[vtd] ");
         put_source(LOG_READER_SOURCE);
-        puts("'s domain: guest 0's, plus the log ring at ");
+        puts("'s domain: only the log ring at ");
         puthex(ring_phys);
         puts(", read-only\n");
     }

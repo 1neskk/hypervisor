@@ -31,6 +31,7 @@ EFI_STATUS EFIAPI UefiMain(
     VOID              *File;
     UINTN             FileSize;
     LOADED_KERNEL     Kernel;
+    UINT32            LogReader;
     BOOT_FRAMEBUFFER  Framebuffer;
     UINT64            AcpiRsdp;
     UINT64            MaxPhys;
@@ -85,6 +86,7 @@ EFI_STATUS EFIAPI UefiMain(
     }
 
     Status = ElfLoad (File, FileSize, &Kernel);
+    LogReader = ElfLogReader (File, FileSize);
     FreePool (File);
     if (EFI_ERROR (Status)) {
         LogPrint (DEBUG_ERROR, "Failed to load the kernel: %r\n", Status);
@@ -125,6 +127,8 @@ EFI_STATUS EFIAPI UefiMain(
         LogPrint (DEBUG_ERROR, "Failed to build the page tables: %r\n", Status);
         return Status;
     }
+
+    DeviceDetach (LogReader);
 
     // Must be the last allocation before HandoffFill() takes the memory map.
     Status = HandoffAllocate (&Handoff);

@@ -86,6 +86,11 @@ VOID Guest1Load(
     OUT BOOT_GUEST1  *Guest1
 );
 
+// Devices.c
+VOID DeviceDetach(
+    IN UINT32  Source
+);
+
 // Elf.c
 EFI_STATUS ElfValidate(
     IN CONST VOID  *Image,
@@ -96,6 +101,11 @@ EFI_STATUS ElfLoad(
     IN  CONST VOID     *Image,
     IN  UINTN          Size,
     OUT LOADED_KERNEL  *Kernel
+);
+
+UINT32 ElfLogReader(
+    IN CONST VOID  *Image,
+    IN UINTN       Size
 );
 
 // Memory.c

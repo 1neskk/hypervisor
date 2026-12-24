@@ -4,6 +4,8 @@ SECTIONS {
   __kernel_start = .;
   .text   : { *(.text*) }
   .rodata : ALIGN(4096) { *(.rodata*) }
+  /* For hvboot. boot_note_t in boot_info.h. */
+  .note.hvboot : { KEEP(*(.note.hvboot)) }
   .data   : ALIGN(4096) { *(.data*) }
   /* Compiler-emitted constructors (e.g. KASAN global registration), run by kmain. */
   .init_array : ALIGN(8) {

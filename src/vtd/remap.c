@@ -47,15 +47,6 @@ kstatus_t vtd_map_domain(pagetable_t *domain, uint64_t limit, const phys_holes_t
     return status;
 }
 
-kstatus_t vtd_map_log_reader(pagetable_t *domain, uint64_t limit, const phys_holes_t *holes, uint64_t ring_phys,
-                             uint64_t ring_size) {
-    kstatus_t status = vtd_map_domain(domain, limit, holes);
-    if (kstatus_succeeded(status)) {
-        status = pagetable_map(domain, ring_phys, ring_phys, ring_size, SSPTE_READ);
-    }
-    return status;
-}
-
 static vtd_entry_t root_entry(uint64_t context_phys) {
     return (vtd_entry_t){.low = context_phys | VTD_ROOT_PRESENT};
 }

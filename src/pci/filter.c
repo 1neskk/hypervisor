@@ -1,12 +1,31 @@
 #include "pci/filter.h"
+#include "boot_info.h"
 #include "lib/spinlock.h"
 #include "pci/config.h"
 #include "pci/msi.h"
+#include "serial.h"
 
 static spinlock_t pci_lock;
 
+// The bridge above the log reader, or PCI_NO_FUNCTION if it stays visible.
+static uint16_t reader_port = PCI_NO_FUNCTION;
+
+// hvboot has the firmware let go of the card before the kernel hides it. ELF aligns
+// notes to 4 bytes, and GCC would pick 16.
+__attribute__((section(".note.hvboot"), used, aligned(4))) static const boot_note_t reader_note = {
+    .name_size = sizeof BOOT_NOTE_NAME,
+    .desc_size = sizeof reader_note.log_reader,
+    .type = BOOT_NOTE_TYPE,
+    .name = BOOT_NOTE_NAME,
+    .log_reader = LOG_READER_SOURCE,
+};
+
+static bool is_log_reader(uint16_t bdf) {
+    return LOG_READER_SOURCE != 0 && (bdf & PCI_DEVICE_MASK) == (LOG_READER_SOURCE & PCI_DEVICE_MASK);
+}
+
 static bool owns(const guest_t *guest, uint16_t bdf) {
-    return guest->id == GUEST_0;
+    return guest->id == GUEST_0 && !is_log_reader(bdf) && bdf != reader_port;
 }
 
 uint64_t pci_guest_read(guest_t *guest, uint64_t at, uint32_t size) {
@@ -79,6 +98,23 @@ const mmio_region_t *pci_trapped_region(const guest_t *guest, uint64_t phys) {
     return trapped && guest->id == GUEST_0 ? &msix_region : nullptr;
 }
 
+static void find_reader_port(uint16_t bdf) {
+    if ((pci_read(bdf, PCI_HEADER_TYPE, 1) & PCI_HEADER_TYPE_MASK) != PCI_HEADER_TYPE_BRIDGE
+        || pci_read(bdf, PCI_SECONDARY_BUS, 1) != LOG_READER_SOURCE >> 8) {
+        return;
+    }
+    // An OS looks at a device's other functions only if function 0 is there.
+    if ((bdf & PCI_FUNCTION_MASK) == 0 && (pci_read(bdf, PCI_HEADER_TYPE, 1) & PCI_HEADER_MULTIFUNCTION)) {
+        puts("[pci] WARNING: The port above the log reader stays visible, or its siblings would vanish.\n");
+        return;
+    }
+    reader_port = bdf;
+}
+
+static void turn_on_bus_master(uint16_t bdf) {
+    pci_write(bdf, PCI_COMMAND, 2, pci_read(bdf, PCI_COMMAND, 2) | PCI_COMMAND_BUS_MASTER);
+}
+
 static guest_t *adopter;
 
 static void adopt(uint16_t bdf) {
@@ -88,6 +124,17 @@ static void adopt(uint16_t bdf) {
 }
 
 kstatus_t pci_filter_init(guest_t *guest0) {
+    // No guest can turn on the card's bus mastering now, and the port has to forward
+    // its requests.
+    if (LOG_READER_SOURCE != 0 && pci_present(LOG_READER_SOURCE)) {
+        pci_for_each(find_reader_port);
+        turn_on_bus_master(LOG_READER_SOURCE);
+        kv("[pci] hid the log reader, requester ", LOG_READER_SOURCE);
+        if (reader_port != PCI_NO_FUNCTION) {
+            turn_on_bus_master(reader_port);
+            kv("[pci] hid the port above it, requester ", reader_port);
+        }
+    }
     ecam_region = (mmio_region_t){
         .base = pci_ecam()->base_phys,
         .size = (pci_ecam()->bus_end + 1ull) << ECAM_BUS_SHIFT,

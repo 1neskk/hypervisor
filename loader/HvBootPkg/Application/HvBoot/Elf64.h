@@ -22,6 +22,7 @@
 #define EM_X86_64      62
 
 #define PT_LOAD        1
+#define PT_NOTE        4
 
 typedef struct {
   UINT8   e_ident[EI_NIDENT];

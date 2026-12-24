@@ -11,6 +11,7 @@
   Elf64.h
   Main.c
   Config.c
+  Devices.c
   File.c
   Elf.c
   Paging.c
@@ -44,6 +45,7 @@
   gEfiGraphicsOutputProtocolGuid
   gEfiSimpleTextOutProtocolGuid
   gEfiMpServiceProtocolGuid
+  gEfiPciIoProtocolGuid
 
 [Guids]
   gEfiAcpi20TableGuid

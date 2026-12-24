@@ -159,7 +159,7 @@ target_compile_options(kernel PRIVATE
   >
 )
 
-set_source_files_properties(src/vtd/vtd.c PROPERTIES
+set_source_files_properties(src/vtd/vtd.c src/pci/filter.c PROPERTIES
   COMPILE_DEFINITIONS LOG_READER_SOURCE=${log_reader_source}
 )
 

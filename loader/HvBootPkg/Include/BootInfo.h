@@ -94,6 +94,18 @@ typedef struct {
   BOOT_GUEST1         Guest1;
 } BOOT_INFO;
 
+// The one ELF note in kernel.elf. It names the PCI function that the VMM keeps, so that
+// the firmware's drivers can let go of it first. System V ABI, "Note Section"
+#define BOOT_NOTE_NAME  "hvboot"
+#define BOOT_NOTE_TYPE  1
+typedef struct {
+  UINT32  NameSize;               // with the terminating 0
+  UINT32  DescSize;               // of LogReader
+  UINT32  Type;
+  char    Name[8];                // padded to 4 bytes
+  UINT32  LogReader;              // PCI requester ID, 0 if there is none
+} BOOT_NOTE;
+
 // CPUID leaf VMM_CPUID_LEAF returns "ElfKernelVMM" in EBX, ECX and EDX, so hvboot
 // can tell it already runs as guest 0. The kernel's boot_info.h has the same values.
 #define VMM_CPUID_LEAF           0x40000000
@@ -133,6 +145,7 @@ typedef struct {
 _Static_assert (sizeof (BOOT_MEMORY_REGION) == 24, "BOOT_MEMORY_REGION layout changed");
 _Static_assert (sizeof (BOOT_FRAMEBUFFER) == 48, "BOOT_FRAMEBUFFER layout changed");
 _Static_assert (sizeof (BOOT_INFO) == 240, "BOOT_INFO layout changed");
+_Static_assert (sizeof (BOOT_NOTE) == 24, "BOOT_NOTE layout changed");
 _Static_assert (BootMemVmmPool == 10, "BOOT_MEMORY_TYPE values changed");
 _Static_assert (BootMemLog == 11, "BOOT_MEMORY_TYPE values changed");
 _Static_assert (BootMemGuest1Image == 14, "BOOT_MEMORY_TYPE values changed");

@@ -37,11 +37,6 @@ kstatus_t vtd_caps_decode(uint64_t cap, uint64_t ecap, uint64_t reg_size, vtd_ca
 // caller drops the half-built tree.
 kstatus_t vtd_map_domain(pagetable_t *domain, uint64_t limit, const phys_holes_t *holes);
 
-// vtd_map_domain(), then the log ring, for reads only. The ring has to be a hole, or
-// this fails with KSTATUS_ALREADY_EXISTS.
-kstatus_t vtd_map_log_reader(pagetable_t *domain, uint64_t limit, const phys_holes_t *holes, uint64_t ring_phys,
-                             uint64_t ring_size);
-
 // A root or context table: one page of 16-byte entries, indexed by bus or by device
 // and function. VT-d 4.0, "Legacy Mode Address Translation"
 #define VTD_TABLE_ENTRIES 256u
@@ -64,7 +59,7 @@ _Static_assert(VTD_TABLE_ENTRIES * sizeof(vtd_entry_t) == PAGE_SIZE, "a table fi
 
 // Units with caching mode reserve domain 0.
 #define VTD_DOMAIN_GUEST0     1ull
-#define VTD_DOMAIN_LOG_READER 2ull // guest 0's, plus the log ring for reads
+#define VTD_DOMAIN_LOG_READER 2ull // the log ring, for reads
 
 // Puts every function of every bus in guest 0's domain. All buses share context.
 void vtd_fill_tables(vtd_entry_t *root, vtd_entry_t *context, uint64_t context_phys, uint64_t domain_root_phys);

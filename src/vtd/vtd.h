@@ -9,7 +9,7 @@
 
 // Runs once, on the boot CPU. Turns DMA remapping on in every unit, for good. Devices
 // then reach all memory less the holes. The one that LOG_READER in CMakeLists.txt
-// names can also read the log ring. ring_phys is 0 without a ring.
+// names can only read the log ring. ring_phys is 0 without a ring.
 kstatus_t vtd_init(const acpi_platform_t *platform, const phys_holes_t *holes, uint64_t ring_phys,
                    uint64_t ring_size);
 
