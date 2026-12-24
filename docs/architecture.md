@@ -254,6 +254,7 @@ The legacy CF8/CFC ports go through the I/O bitmap with the same rules. The VMM 
 | PCH HD Audio | Windows | Linux uses a USB audio device on its own card |
 | TPM, SMBus, SPI, eSPI, PMC, thermal | Windows | The platform owner; Windows 11 needs the TPM |
 | VT-d remapping units | VMM | Hidden from both guests |
+| PCILeech FPGA, at `07:00.0` | VMM | Hidden from both guests and in no domain, so VT-d blocks all its DMA. It still reads the log ring before the VMM turns VT-d on and after a reset. `hv.cfg` can give it to a guest later |
 | Debug serial port or USB debug port | VMM | See Debugging and testing |
 
 The iGPU needs three things to work under Linux:
