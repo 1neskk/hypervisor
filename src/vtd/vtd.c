@@ -3,11 +3,13 @@
 #include "arch/cr.h"
 #include "arch/tsc.h"
 #include "console.h"
+#include "lib/spinlock.h"
 #include "mm/hhdm.h"
 #include "mm/page.h"
 #include "mm/pagetable.h"
 #include "mm/pmm.h"
 #include "serial.h"
+#include "vtd/irte.h"
 #include "vtd/regs.h"
 #include "vtd/remap.h"
 
@@ -18,14 +20,22 @@
 #define POLL_TSC_TICKS (1ull << 32)
 
 typedef struct {
-    uint64_t        reg_phys;
-    vtd_caps_t      caps;
-    vtd_fault_log_t faults;
+    uint64_t           reg_phys;
+    vtd_caps_t         caps;
+    vtd_fault_log_t    faults; // only the boot CPU's fault polls use it
+    vtd_entry_t       *queue;
+    uint32_t           queue_tail;
+    uint64_t           done_phys; // where the unit confirms the end of a request
+    uint32_t           requests;
 } vtd_unit_t;
 
-// Only the boot CPU uses them, at init and then from its fault polls.
 static vtd_unit_t units[VTD_UNITS_MAX];
 static uint32_t unit_count;
+
+// Guards the queues and the interrupt remapping table.
+static spinlock_t queue_lock;
+static vtd_entry_t *irt;
+static uint64_t irt_phys;
 
 // The MTRRs make the registers UC, which wins over the HHDM's write-back mapping.
 static uint32_t read32(const vtd_unit_t *unit, uint32_t offset) {
@@ -77,21 +87,27 @@ static kstatus_t set_global(const vtd_unit_t *unit, uint32_t bit, bool on) {
     return wait32(unit, "GSTS", VTD_GSTS, bit, on ? bit : 0);
 }
 
-// Runs an invalidation through CCMD or the IOTLB register. busy clears when it is
-// done, and granularity at 0 then means the unit refused it.
-static kstatus_t invalidate(const vtd_unit_t *unit, const char *name, uint32_t offset, uint64_t command,
-                            uint64_t busy, uint64_t granularity) {
-    write64(unit, offset, command);
+static void enqueue(vtd_unit_t *unit, uint64_t low, uint64_t high) {
+    unit->queue[unit->queue_tail] = (vtd_entry_t){.low = low, .high = high};
+    unit->queue_tail = (unit->queue_tail + 1) % VTD_QUEUE_LENGTH;
+}
+
+// Runs one invalidation to its end, so the queue never holds more than two entries.
+// The unit reads the queue and writes the status coherently.
+// VT-d 4.0, "Invalidation Wait Descriptor"
+static kstatus_t invalidate(vtd_unit_t *unit, uint64_t request) {
+    volatile uint32_t *done = phys_to_virt(unit->done_phys);
+    uint32_t number = ++unit->requests;
+    enqueue(unit, request, 0);
+    enqueue(unit, VTD_INV_WAIT | VTD_INV_WAIT_WRITE | (uint64_t)number << VTD_INV_WAIT_DATA_SHIFT, unit->done_phys);
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
+    write64(unit, VTD_IQT, unit->queue_tail * sizeof(vtd_entry_t));
     uint64_t start = rdtsc();
-    uint64_t value;
-    while ((value = read64(unit, offset)) & busy) {
-        if (rdtsc() - start > POLL_TSC_TICKS) {
-            return register_error(unit, name, " never reported that the invalidation was done.\n");
+    while (*done != number) {
+        if ((read32(unit, VTD_FSTS) & VTD_FSTS_QUEUE) || rdtsc() - start > POLL_TSC_TICKS) {
+            return register_error(unit, "the invalidation queue", " stopped.\n");
         }
         __builtin_ia32_pause();
-    }
-    if ((value & granularity) == 0) {
-        return register_error(unit, name, " refused the invalidation.\n");
     }
     return KSTATUS_SUCCESS;
 }
@@ -122,10 +138,15 @@ static void put_count(uint64_t count) {
 static void put_fault(const vtd_unit_t *unit, const vtd_fault_t *fault) {
     console_lock();
     put_unit("[vtd] ", unit);
-    puts(fault->read ? ": DMA read by " : ": DMA write by ");
-    put_source(fault->source);
-    puts(fault->read ? " from " : " to ");
-    puthex(fault->addr);
+    if (vtd_fault_is_interrupt(fault->reason)) {
+        puts(": interrupt from ");
+        put_source(fault->source);
+    } else {
+        puts(fault->read ? ": DMA read by " : ": DMA write by ");
+        put_source(fault->source);
+        puts(fault->read ? " from " : " to ");
+        puthex(fault->addr);
+    }
     puts(" blocked: ");
     const char *text = vtd_fault_text(fault->reason);
     if (text) {
@@ -205,11 +226,12 @@ static kstatus_t find_units(const acpi_platform_t *platform) {
         kv("[vtd]   ECAP ", ecap);
         kv("[vtd]   GSTS ", read32(unit, VTD_GSTS));
 
-        kstatus_t status = vtd_caps_decode(ver, cap, ecap, listed->reg_size, &unit->caps);
+        kstatus_t status = vtd_caps_decode(cap, ecap, listed->reg_size, &unit->caps);
         if (kstatus_failed(status)) {
             put_unit("[vtd] ERROR: ", unit);
-            puts(" can't protect the VMM. It has to have 4-level tables and version 5 or lower, and\n"
-                 "[vtd]   not need caching mode or write-buffer flushing.\n");
+            puts(" can't protect the VMM. It has to have 4-level tables, queued invalidation and\n"
+                 "[vtd]   interrupt remapping with x2APIC IDs, and not need caching mode or\n"
+                 "[vtd]   write-buffer flushing.\n");
             return status;
         }
     }
@@ -327,21 +349,38 @@ static kstatus_t stop_unit(const vtd_unit_t *unit) {
     return KSTATUS_SUCCESS;
 }
 
+static kstatus_t start_queue(vtd_unit_t *unit) {
+    uint64_t queue_phys;
+    kstatus_t status = pmm_alloc(1, PAGE_SIZE, &queue_phys);
+    if (kstatus_succeeded(status)) {
+        status = pmm_alloc(1, PAGE_SIZE, &unit->done_phys);
+    }
+    if (kstatus_failed(status)) {
+        puts("[vtd] ERROR: No memory for an invalidation queue.\n");
+        return status;
+    }
+    unit->queue = phys_to_virt(queue_phys);
+    // An error outlives a warm reset, and stops the new queue as well.
+    // VT-d 4.0, "Fault Status Register"
+    write32(unit, VTD_FSTS, VTD_FSTS_QUEUE);
+    write64(unit, VTD_IQT, 0);
+    write64(unit, VTD_IQA, queue_phys);
+    return set_global(unit, VTD_GCMD_QIE, true);
+}
+
 // The new root table counts only once both caches are empty.
 // VT-d 4.0, "Set Root Table Pointer Operation"
-static kstatus_t start_unit(const vtd_unit_t *unit, uint64_t root_phys) {
-    write64(unit, VTD_RTADDR, root_phys);
-    kstatus_t status = set_global(unit, VTD_GCMD_SRTP, true);
+static kstatus_t start_unit(vtd_unit_t *unit, uint64_t root_phys) {
+    kstatus_t status = start_queue(unit);
     if (kstatus_succeeded(status)) {
-        status = invalidate(unit, "CCMD", VTD_CCMD, VTD_CCMD_ICC | VTD_CCMD_CIRG_GLOBAL, VTD_CCMD_ICC,
-                            VTD_CCMD_CAIG_MASK);
+        write64(unit, VTD_RTADDR, root_phys);
+        status = set_global(unit, VTD_GCMD_SRTP, true);
     }
     if (kstatus_succeeded(status)) {
-        uint64_t reserved = read64(unit, unit->caps.iotlb_offset) & VTD_IOTLB_RESERVED_MASK;
-        status = invalidate(unit, "IOTLB", unit->caps.iotlb_offset,
-                            reserved | VTD_IOTLB_IVT | VTD_IOTLB_IIRG_GLOBAL | VTD_IOTLB_DRAIN_READS
-                                | VTD_IOTLB_DRAIN_WRITES,
-                            VTD_IOTLB_IVT, VTD_IOTLB_IAIG_MASK);
+        status = invalidate(unit, VTD_INV_CONTEXT_GLOBAL);
+    }
+    if (kstatus_succeeded(status)) {
+        status = invalidate(unit, VTD_INV_IOTLB_GLOBAL | VTD_INV_IOTLB_DRAIN);
     }
     if (kstatus_succeeded(status)) {
         status = set_global(unit, VTD_GCMD_TE, true);
@@ -400,4 +439,53 @@ kstatus_t vtd_init(const acpi_platform_t *platform, const phys_holes_t *holes, u
         puts(": DMA remapping is on.\n");
     }
     return KSTATUS_SUCCESS;
+}
+
+// From here on, an interrupt that doesn't name a present entry goes nowhere. With
+// EIME, that includes every one in the compatibility format.
+// VT-d 4.0, "Interrupt Remapping Hardware Operation" and "Interrupt-remapping Setup"
+kstatus_t vtd_remap_interrupts(void) {
+    kstatus_t status = pmm_alloc(IRT_SIZE / PAGE_SIZE, PAGE_SIZE, &irt_phys);
+    if (kstatus_failed(status)) {
+        puts("[vtd] ERROR: No memory for the interrupt remapping table.\n");
+        return status;
+    }
+    irt = phys_to_virt(irt_phys);
+    wbinvd();
+
+    uint64_t size = (uint64_t)__builtin_ctz(IRT_ENTRIES) - 1;
+    for (uint32_t i = 0; i < unit_count && kstatus_succeeded(status); i++) {
+        vtd_unit_t *unit = &units[i];
+        write64(unit, VTD_IRTA, irt_phys | VTD_IRTA_EIME | size);
+        status = set_global(unit, VTD_GCMD_SIRTP, true);
+        if (kstatus_succeeded(status)) {
+            status = invalidate(unit, VTD_INV_IRQ_GLOBAL);
+        }
+        if (kstatus_succeeded(status)) {
+            status = set_global(unit, VTD_GCMD_IRE, true);
+        }
+    }
+    if (kstatus_succeeded(status)) {
+        puts("[vtd] interrupt remapping is on, with ");
+        putdec(IRT_ENTRIES);
+        puts(" entries.\n");
+    }
+    return status;
+}
+
+// The halves change one after the other. That is safe because the high one names the
+// source, which only changes while the entry isn't present.
+void vtd_write_irte(uint16_t index, vtd_entry_t value) {
+    spin_lock(&queue_lock);
+    vtd_entry_t *entry = &irt[index];
+    if (value.low & IRTE_PRESENT) {
+        __atomic_store_n(&entry->high, value.high, __ATOMIC_RELEASE);
+    }
+    __atomic_store_n(&entry->low, value.low, __ATOMIC_RELEASE);
+    clflush(entry); // for units that don't look in the caches
+    for (uint32_t i = 0; i < unit_count; i++) {
+        // invalidate() reports a failure, and nothing here could repair the unit.
+        (void)kstatus_failed(invalidate(&units[i], VTD_INV_IRQ_ENTRY | (uint64_t)index << VTD_INV_IRQ_INDEX_SHIFT));
+    }
+    spin_unlock(&queue_lock);
 }

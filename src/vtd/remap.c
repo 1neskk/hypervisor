@@ -2,31 +2,25 @@
 #include "mem.h"
 #include "vtd/regs.h"
 
-// Later versions ignore the invalidation registers.
-// VT-d 4.0, "Invalidation of Translation Caches"
-#define VER_MAJOR_MAX 5u
-
-// FRO and IRO count in units of 16 bytes.
+// FRO counts in units of 16 bytes.
 #define REG_OFFSET_UNIT 16u
 
-kstatus_t vtd_caps_decode(uint32_t ver, uint64_t cap, uint64_t ecap, uint64_t reg_size, vtd_caps_t *caps) {
+kstatus_t vtd_caps_decode(uint64_t cap, uint64_t ecap, uint64_t reg_size, vtd_caps_t *caps) {
     if (!caps) {
         return KSTATUS_INVALID_ARGUMENT;
     }
 
-    uint32_t iotlb = (uint32_t)((ecap >> VTD_ECAP_IRO_SHIFT) & VTD_ECAP_IRO_MASK) * REG_OFFSET_UNIT
-                     + VTD_IOTLB_FROM_IRO;
+    const uint64_t needed = VTD_ECAP_QI | VTD_ECAP_IR | VTD_ECAP_EIM;
     vtd_caps_t found = {
         .addr_bits = (uint32_t)((cap >> VTD_CAP_MGAW_SHIFT) & VTD_CAP_MGAW_MASK) + 1,
         .max_page_size = (cap & VTD_CAP_SSLPS_1G) ? PAGE_SIZE_1G : (cap & VTD_CAP_SSLPS_2M) ? PAGE_SIZE_2M : PAGE_SIZE,
-        .iotlb_offset = iotlb,
+        .coherent = (ecap & VTD_ECAP_C) != 0,
         .fault_offset = (uint32_t)((cap >> VTD_CAP_FRO_SHIFT) & VTD_CAP_FRO_MASK) * REG_OFFSET_UNIT,
         .fault_count = (uint32_t)((cap >> VTD_CAP_NFR_SHIFT) & VTD_CAP_NFR_MASK) + 1,
         .has_pmen = (cap & (VTD_CAP_PLMR | VTD_CAP_PHMR)) != 0,
     };
 
-    if (((ver >> VTD_VER_MAJOR_SHIFT) & VTD_VER_MAJOR_MASK) > VER_MAJOR_MAX || !(cap & VTD_CAP_SAGAW_4LEVEL)
-        || (cap & (VTD_CAP_RWBF | VTD_CAP_CM)) || found.iotlb_offset + sizeof(uint64_t) > reg_size
+    if (!(cap & VTD_CAP_SAGAW_4LEVEL) || (ecap & needed) != needed || (cap & (VTD_CAP_RWBF | VTD_CAP_CM))
         || found.fault_offset + (uint64_t)found.fault_count * VTD_FRCD_SIZE > reg_size) {
         return KSTATUS_NOT_SUPPORTED;
     }
@@ -96,6 +90,10 @@ vtd_fault_t vtd_decode_fault(uint64_t low, uint64_t high) {
     };
 }
 
+bool vtd_fault_is_interrupt(uint8_t reason) {
+    return reason >= 0x20 && reason <= 0x26;
+}
+
 // The codes of the legacy-mode conditions. VT-d 4.0, "Fault Conditions and
 // Remapping Hardware Behavior for Various Requests"
 const char *vtd_fault_text(uint8_t reason) {
@@ -114,6 +112,13 @@ const char *vtd_fault_text(uint8_t reason) {
     case 0x0C: return "reserved bit set in a page-table entry";
     case 0x0D: return "device-translated addresses not permitted";
     case 0x0E: return "address in the interrupt range";
+    case 0x20: return "reserved bit set in the request";
+    case 0x21: return "index past the interrupt remapping table";
+    case 0x22: return "interrupt remapping entry not present";
+    case 0x23: return "interrupt remapping entry unreadable";
+    case 0x24: return "reserved bit set in the interrupt remapping entry";
+    case 0x25: return "not in the remappable format";
+    case 0x26: return "the entry belongs to another device";
     case 0x31: return "request has a PASID";
     default:   return nullptr;
     }

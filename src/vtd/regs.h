@@ -6,9 +6,7 @@
 // VT-d 4.0, "Software Access to Registers"
 
 // VT-d 4.0, "Version Register"
-#define VTD_VER             0x000u
-#define VTD_VER_MAJOR_SHIFT 4 // bits 7:4
-#define VTD_VER_MAJOR_MASK  0xFu
+#define VTD_VER 0x000u
 
 // VT-d 4.0, "Capability Register"
 #define VTD_CAP              0x008u
@@ -27,9 +25,11 @@
 #define VTD_CAP_NFR_MASK     0xFFull
 
 // VT-d 4.0, "Extended Capability Register"
-#define VTD_ECAP           0x010u
-#define VTD_ECAP_IRO_SHIFT 8 // bits 17:8: offset of the IOTLB registers, in 16-byte units
-#define VTD_ECAP_IRO_MASK  0x3FFull
+#define VTD_ECAP     0x010u
+#define VTD_ECAP_C   (1ull << 0) // looks in the CPU's caches when it reads the tables
+#define VTD_ECAP_QI  (1ull << 1) // queued invalidation
+#define VTD_ECAP_IR  (1ull << 3) // interrupt remapping
+#define VTD_ECAP_EIM (1ull << 4) // with 32-bit APIC IDs
 
 // Each write is one command, and its other bits must repeat what GSTS reports as
 // on. GSTS answers in the same bit. VT-d 4.0, "Global Command Register" and
@@ -40,35 +40,46 @@
 #define VTD_GCMD_SRTP      (1u << 30) // one-shot: take the root table from RTADDR
 #define VTD_GCMD_QIE       (1u << 26) // queued invalidation
 #define VTD_GCMD_IRE       (1u << 25) // interrupt remapping
+#define VTD_GCMD_SIRTP     (1u << 24) // one-shot: take the interrupt remapping table from IRTA
 #define VTD_GSTS_KEEP_MASK 0x96FFFFFFu // every bit but the one-shot commands
 
 // The root table's address. Bits 11:10 at 0 choose legacy mode.
 // VT-d 4.0, "Root Table Address Register"
 #define VTD_RTADDR 0x020u
 
-// Hardware clears ICC when it is done, and CAIG then says what it invalidated, 0
-// for a request it refused. VT-d 4.0, "Context Command Register"
-#define VTD_CCMD             0x028u
-#define VTD_CCMD_ICC         (1ull << 63)
-#define VTD_CCMD_CIRG_GLOBAL (1ull << 61) // bits 62:61
-#define VTD_CCMD_CAIG_MASK   (3ull << 59)
+// The invalidation queue: a ring of 128-bit descriptors, empty while head and tail
+// agree. The low bits of IQA at 0 choose 256 of them.
+// VT-d 4.0, "Queued Invalidation Interface"
+#define VTD_IQH          0x080u
+#define VTD_IQT          0x088u
+#define VTD_IQA          0x090u
+#define VTD_QUEUE_LENGTH 256u
 
-// The IOTLB invalidate register follows the 8-byte invalidate address register,
-// which a global request doesn't use. IVT and IAIG work as ICC and CAIG.
-// VT-d 4.0, "IOTLB Registers" and "IOTLB Invalidate Register"
-#define VTD_IOTLB_FROM_IRO      8u
-#define VTD_IOTLB_IVT           (1ull << 63)
-#define VTD_IOTLB_IIRG_GLOBAL   (1ull << 60) // bits 61:60
-#define VTD_IOTLB_IAIG_MASK     (3ull << 57)
-#define VTD_IOTLB_DRAIN_READS   (1ull << 49)
-#define VTD_IOTLB_DRAIN_WRITES  (1ull << 48)
-#define VTD_IOTLB_RESERVED_MASK 0xFFFFFFFFull // bits 31:0, written back as read
+// Low halves. VT-d 4.0, "Context-cache Invalidate Descriptor", "IOTLB Invalidate
+// Descriptor", "Interrupt Entry Cache Invalidate Descriptor" and "Invalidation Wait
+// Descriptor"
+#define VTD_INV_CONTEXT_GLOBAL   (0x1ull | 1ull << 4)
+#define VTD_INV_IOTLB_GLOBAL     (0x2ull | 1ull << 4)
+#define VTD_INV_IOTLB_DRAIN      (3ull << 6) // reads and writes
+#define VTD_INV_IRQ_GLOBAL       0x4ull
+#define VTD_INV_IRQ_ENTRY        (0x4ull | 1ull << 4)
+#define VTD_INV_IRQ_INDEX_SHIFT  32
+#define VTD_INV_WAIT             0x5ull
+#define VTD_INV_WAIT_WRITE       (1ull << 5) // writes the status when done
+#define VTD_INV_WAIT_DATA_SHIFT  32          // to the address in the high half
+
+// The interrupt remapping table's address, and its size as 2^(S + 1) entries. EIME
+// makes the entries hold 32-bit APIC IDs and blocks the compatibility format.
+// VT-d 4.0, "Interrupt Remapping Table Address Register"
+#define VTD_IRTA      0x0B8u
+#define VTD_IRTA_EIME (1ull << 11)
 
 // PPF is the OR of every record's F bit. The unit records nothing new while PFO is
 // set, and writing 1 clears it. VT-d 4.0, "Fault Status Register"
 #define VTD_FSTS           0x034u
 #define VTD_FSTS_PFO       (1u << 0) // a fault found no free record
 #define VTD_FSTS_PPF       (1u << 1) // some record holds a fault
+#define VTD_FSTS_QUEUE     (7u << 4) // the invalidation queue stopped at an error
 #define VTD_FSTS_FRI_SHIFT 8         // bits 15:8: the record of the first pending fault
 #define VTD_FSTS_FRI_MASK  0xFFu
 

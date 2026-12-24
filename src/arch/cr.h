@@ -128,4 +128,9 @@ static inline void wbinvd(void) {
     __asm__ volatile("wbinvd" : : : "memory", "cc");
 }
 
+// SDM Vol. 2A, "CLFLUSH—Flush Cache Line"
+static inline void clflush(const void *line) {
+    __asm__ volatile("clflush (%0); mfence" : : "r"(line) : "memory", "cc");
+}
+
 #endif // ARCH_CR_H

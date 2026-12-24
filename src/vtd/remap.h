@@ -16,16 +16,16 @@
 typedef struct {
     uint32_t addr_bits;     // width of the addresses it translates
     uint64_t max_page_size; // largest second-stage page
-    uint32_t iotlb_offset;  // of the IOTLB invalidate register
+    bool     coherent;      // finds the tables in the CPU's caches
     uint32_t fault_offset;  // of the first fault record
     uint32_t fault_count;
     bool     has_pmen;      // has the register that enables protected memory regions
 } vtd_caps_t;
 
-// KSTATUS_NOT_SUPPORTED for a unit the driver can't run: no 4-level tables, caching
-// mode or write-buffer flushing, no register-based invalidation, or registers
-// outside its window of reg_size bytes.
-kstatus_t vtd_caps_decode(uint32_t ver, uint64_t cap, uint64_t ecap, uint64_t reg_size, vtd_caps_t *caps);
+// KSTATUS_NOT_SUPPORTED for a unit the driver can't run: no 4-level tables, queued
+// invalidation or interrupt remapping with x2APIC IDs, caching mode or write-buffer
+// flushing, or registers outside its window of reg_size bytes.
+kstatus_t vtd_caps_decode(uint64_t cap, uint64_t ecap, uint64_t reg_size, vtd_caps_t *caps);
 
 // Writes of 4 bytes here are interrupts, which skip DMA remapping, and no entry may
 // map to it. VT-d 4.0, "Handling Requests to Interrupt Address Range"
@@ -83,6 +83,9 @@ typedef struct {
 
 // low and high are the two halves of a fault record.
 vtd_fault_t vtd_decode_fault(uint64_t low, uint64_t high);
+
+// Whether the record is about an interrupt, which has no address.
+bool vtd_fault_is_interrupt(uint8_t reason);
 
 // Null for a reason that legacy mode doesn't have.
 const char *vtd_fault_text(uint8_t reason);
