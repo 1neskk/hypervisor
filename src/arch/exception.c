@@ -109,7 +109,14 @@ void exception_dispatch(exception_frame_t *frame) {
     uint64_t cr2 = read_cr2();
     uint64_t vector = frame->vector;
 
-    // After launch every NMI is guest 0's, whether it hit an exit handler or
+    uint64_t asked = NMI_ASKS_RIP;
+    if (vector == VECTOR_NMI
+        && __atomic_compare_exchange_n(&this_cpu()->nmi_rip, &asked, frame->rip, false, __ATOMIC_ACQ_REL,
+                                       __ATOMIC_RELAXED)) {
+        return;
+    }
+
+    // After launch every other NMI is guest 0's, whether it hit an exit handler or
     // exit_nmi() replays one that made the guest exit. The next entry of guest 0
     // injects it. Before launch, an NMI is a debug request and gets the report.
     if (vector == VECTOR_NMI && __atomic_load_n(&this_cpu()->guest_launched, __ATOMIC_RELAXED)) {

@@ -7,6 +7,7 @@
 #include "console.h"
 #include "guest/ioapic.h"
 #include "guest/irq.h"
+#include "guest/watch.h"
 #include "serial.h"
 #include "vmx/instr.h"
 #include "vmx/vmcs.h"
@@ -102,6 +103,7 @@ void interrupt_exit(void) {
         return;
     case HOST_VECTOR_TIMER:
         cpu->current->timer_changed = true;
+        watch_check();
         break;
     case HOST_VECTOR_KICK:
     case HOST_VECTOR_POSTED: // interrupt_prepare_entry() looks at both
@@ -268,7 +270,7 @@ uint32_t interrupt_apic_read(vcpu_t *vcpu, uint32_t reg) {
 static void update_timer(vcpu_t *vcpu) {
     vcpu->timer_changed = false;
     check_timer(vcpu);
-    apic_arm_timer(vapic_timer_host_deadline(&vcpu->timer, vcpu_tsc_offset(vcpu)));
+    apic_arm_timer(watch_deadline(vapic_timer_host_deadline(&vcpu->timer, vcpu_tsc_offset(vcpu))));
 }
 
 // One event per VM entry. The window exits bring the vCPU back here as soon as it

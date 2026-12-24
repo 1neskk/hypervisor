@@ -3,8 +3,11 @@
 #include "arch/clock.h"
 #include "arch/io.h"
 #include "arch/tsc.h"
+#include "console.h"
 #include "guest/guest1.h"
+#include "guest/uart.h"
 #include "lib/muldiv.h"
+#include "lib/spinlock.h"
 #include "mem.h"
 #include "mm/hhdm.h"
 #include "mm/page.h"
@@ -28,6 +31,18 @@ static struct {
     uint64_t start_tsc;
     uint32_t mask;
 } pm_timer;
+
+// Not to serial, which guest 0 has already sent the line to.
+static void log_com1_line(const char *text) {
+    console_lock();
+    hvlog_write("[guest0] ");
+    hvlog_write(text);
+    hvlog_write("\n");
+    console_unlock();
+}
+
+static spinlock_t  com1_lock;
+static uart_line_t com1_line = {.emit = log_com1_line};
 
 static void trap_ports(const guest_t *guest, uint32_t first, uint32_t count) {
     uint8_t *bitmap = phys_to_virt(guest->io_bitmap_phys);
@@ -53,6 +68,7 @@ kstatus_t ports_init(guest_t *guest0, const fadt_info_t *fadt) {
     // 0xCF9, the reset register, sits in between and is guest 0's.
     trap_ports(guest0, PORT_PCI_ADDRESS, 1);
     trap_ports(guest0, PORT_PCI_DATA, 4);
+    trap_ports(guest0, COM1 + UART_THR, 1);
     if (fadt->pm_tmr.address && fadt->pm_tmr.space_id == ACPI_GAS_SPACE_SYSTEM_IO) {
         pm_timer.port = (uint16_t)fadt->pm_tmr.address;
         pm_timer.mask = fadt->flags & FADT_FLAG_TMR_VAL_EXT ? UINT32_MAX : 0xFFFFFF;
@@ -76,6 +92,35 @@ static bool pci_target(const guest_t *guest, uint16_t port, uint32_t size, uint6
     return (address & PCI_ADDRESS_ENABLE) && byte + size <= 4;
 }
 
+static bool touches(uint16_t port, uint32_t size, uint32_t reg) {
+    return port <= reg && reg < port + size;
+}
+
+static uint32_t port_in(uint16_t port, uint32_t size) {
+    return size == 1 ? inb(port) : size == 2 ? inw(port) : inl(port);
+}
+
+static void port_out(uint16_t port, uint32_t size, uint32_t value) {
+    if (size == 1) {
+        outb(port, (uint8_t)value);
+    } else if (size == 2) {
+        outw(port, (uint16_t)value);
+    } else {
+        outl(port, value);
+    }
+}
+
+// The port stays guest 0's. The target has no connector for it, so what a guest 0 that
+// hangs or panics last sent would reach nobody without the copy.
+static void write_com1(uint16_t port, uint32_t size, uint32_t value) {
+    if (size == 1 && !(inb(COM1 + UART_LCR) & UART_LCR_DLAB)) {
+        spin_lock(&com1_lock);
+        uart_line_add(&com1_line, (uint8_t)value);
+        spin_unlock(&com1_lock);
+    }
+    port_out(port, size, value);
+}
+
 static uint32_t port_read(guest_t *guest, uint16_t port, uint32_t size) {
     uint32_t mask = UINT32_MAX >> (32 - 8 * size);
     uint64_t at;
@@ -87,6 +132,9 @@ static uint32_t port_read(guest_t *guest, uint16_t port, uint32_t size) {
     }
     if (guest->id == GUEST_1) {
         return guest1_port_read(port, size);
+    }
+    if (touches(port, size, COM1)) {
+        return port_in(port, size);
     }
     if (pm_timer.port && (uint32_t)(port - pm_timer.port) < 4) {
         return read_pm_timer(guest) >> (8 * (port - pm_timer.port)) & mask;
@@ -104,6 +152,8 @@ static void port_write(guest_t *guest, uint16_t port, uint32_t size, uint32_t va
         __atomic_store_n(&guest->pci_address, value, __ATOMIC_RELAXED);
     } else if (guest->id == GUEST_1) {
         guest1_port_write(port, size, value);
+    } else if (touches(port, size, COM1)) {
+        write_com1(port, size, value);
     }
 }
 

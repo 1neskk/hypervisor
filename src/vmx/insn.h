@@ -63,4 +63,9 @@ uint64_t insn_alu(const insn_t *insn, uint64_t first, uint64_t second, uint64_t 
 // What a load leaves in its register, given the old value and what it read.
 uint64_t insn_load_result(const insn_t *insn, uint64_t gpr_value, uint64_t loaded);
 
+// Whether a near CALL ends right after these bytes, as one does before each return
+// address. Prefixes don't count toward the size.
+#define INSN_CALL_SIZE_MAX 7
+bool insn_ends_call(const uint8_t before[INSN_CALL_SIZE_MAX]);
+
 #endif // VMX_INSN_H

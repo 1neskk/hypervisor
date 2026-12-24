@@ -100,6 +100,7 @@ add_executable(kernel
   src/guest/trap.c
   src/guest/uart.c
   src/guest/vcpu.c
+  src/guest/watch.c
   src/vmx/caps.c
   src/vmx/emulate.c
   src/vmx/entry_check.c

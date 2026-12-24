@@ -20,6 +20,7 @@
 #include "guest/switch.h"
 #include "guest/trap.h"
 #include "guest/vcpu.h"
+#include "guest/watch.h"
 #include "mm/hhdm.h"
 #include "pci/filter.h"
 #include "panic.h"
@@ -345,6 +346,9 @@ static void take_events(vcpu_t *vcpu, guest_regs_t *regs) {
         puthex((uint64_t)taken.vector << SIPI_VECTOR_BASE_SHIFT);
         puts("\n");
         console_unlock();
+        if (vcpu->guest->id == GUEST_0) {
+            watch_end();
+        }
     }
     if (taken.nmi && !vcpu->parked) {
         vcpu->nmi_pending = true;
@@ -544,6 +548,7 @@ static void exit_window(guest_regs_t *regs) {
 static void exit_preemption_timer(guest_regs_t *regs) {
     (void)regs;
     vtd_report_faults();
+    watch_report();
     vmm_restart_fault_poll();
     switch_check_limit();
 }
@@ -650,6 +655,9 @@ bool vmx_exit_handler(guest_regs_t *regs) {
     } else if (!handler) {
         fatal_exit("VM exit the VMM does not handle", reason);
     } else {
+        if (cpu->boot_cpu) {
+            watch_count_exit(basic);
+        }
         reinject_event();
         handler(regs);
     }

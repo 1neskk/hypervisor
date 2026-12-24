@@ -19,6 +19,8 @@
 
 #define GUEST_COUNT 2
 
+#define NMI_ASKS_RIP 1u // never a RIP of the VMM's
+
 typedef struct percpu {
     struct percpu *self; // GS:0 reads it back, so this_cpu() is one mov
     // Position among the MADT's usable processors, and this CPU's vCPU number in
@@ -47,6 +49,10 @@ typedef struct percpu {
 
     // An NMI waits for guest 0. The NMI handler writes it, so use __atomic.
     bool nmi_pending;
+
+    // Another CPU writes NMI_ASKS_RIP here and then sends an NMI. The NMI handler answers
+    // with RIP, and guest 0 never sees that NMI. Use __atomic.
+    uint64_t nmi_rip;
 
     gdt_t gdt;
     tss64_t tss;

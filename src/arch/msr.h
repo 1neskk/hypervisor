@@ -39,6 +39,7 @@
 // Core Processors"
 #define IA32_PLATFORM_ID           0x017u
 #define MSR_MEMORY_CTRL            0x033u // faults on split and uncached locks
+#define MSR_SMI_COUNT              0x034u // SMIs on this processor since reset
 #define IA32_SPEC_CTRL             0x048u
 #define IA32_PRED_CMD              0x049u
 #define IA32_PRED_CMD_IBPB         (1ull << 0) // drops the indirect branch predictions

@@ -20,6 +20,8 @@ enum {
     OPCODE_MOVS        = 0xA4,
     OPCODE_STORE_IMM   = 0xC6, // only with 0 in ModRM.reg
     OPCODE_TEST_IMM    = 0xF6, // only with 0 in ModRM.reg
+    OPCODE_CALL        = 0xE8, // with a rel32
+    OPCODE_GROUP5      = 0xFF, // a CALL with 2 in ModRM.reg
     OPCODE_TWO_BYTE    = 0x0F,
     OPCODE2_MOVZX      = 0xB6, // from a byte, and one above it from a word
     OPCODE2_MOVSX      = 0xBE,
@@ -27,6 +29,7 @@ enum {
 #define OPCODE_WIDE 1u // set in the wider form of a pair
 #define OPCODE_ALU_FORM_MASK 7u // of the opcodes below OPCODE_ALU_END. 0 to 3 have a ModRM
 #define OPCODE_ALU_GPR       2u // the register is the destination
+#define GROUP5_CALL          2u
 
 // SDM Vol. 2A, "Instruction Prefixes" and "REX Prefixes"
 #define PREFIX_OPERAND_SIZE 0x66u
@@ -292,4 +295,24 @@ uint64_t insn_load_result(const insn_t *insn, uint64_t gpr_value, uint64_t loade
     uint32_t shift = insn->high_byte ? 8 : 0;
     uint64_t mask = size_mask(insn->gpr_size) << shift;
     return (gpr_value & ~mask) | ((value << shift) & mask);
+}
+
+// SDM Vol. 2A, "CALL—Call Procedure"
+bool insn_ends_call(const uint8_t before[INSN_CALL_SIZE_MAX]) {
+    const uint8_t *end = before + INSN_CALL_SIZE_MAX;
+    if (*(end - DISP32_SIZE - 1) == OPCODE_CALL) {
+        return true;
+    }
+    for (size_t size = 2; size <= INSN_CALL_SIZE_MAX; size++) {
+        cursor_t cursor = {.bytes = end - size, .count = size, .at = 2};
+        uint8_t modrm = cursor.bytes[1];
+        if (cursor.bytes[0] != OPCODE_GROUP5 || ((modrm >> MODRM_REG_SHIFT) & MODRM_REG_MASK) != GROUP5_CALL) {
+            continue;
+        }
+        bool in_register = modrm >> MODRM_MOD_SHIFT == MOD_REGISTER;
+        if ((in_register || skip_memory_operand(&cursor, modrm)) && cursor.at == size) {
+            return true;
+        }
+    }
+    return false;
 }
