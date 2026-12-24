@@ -597,6 +597,44 @@ static void test_ept_map_refuses(void) {
     arena_finish();
 }
 
+// Second-stage entries: R and W in tables and leaves, PS in a large page, and no
+// other bit.
+static void test_vtd_map(void) {
+    arena_reset();
+    pagetable_t pt = new_tree(&pt_format_vtd, PAGE_SIZE_1G);
+    uint64_t phys, size;
+
+    CHECK_EQ(pagetable_map(&pt, 0x1000, MAP_PHYS, PAGE_SIZE, SSPTE_RW), KSTATUS_SUCCESS);
+    uint64_t *pte = &level_table(&pt, PT_LEVEL_PT, 0x1000)[pt_index(0x1000, PT_LEVEL_PT)];
+    CHECK_EQ(*pte, MAP_PHYS | 0x3);
+    for (int level = PT_LEVEL_PML4; level < PT_LEVEL_PT; level++) {
+        uint64_t entry = level_table(&pt, level, 0x1000)[pt_index(0x1000, level)];
+        CHECK_EQ(entry & ~PTE_ADDR_MASK, 0x3);
+    }
+
+    CHECK_EQ(pagetable_map(&pt, PAGE_SIZE_1G, MAP_PHYS, PAGE_SIZE_1G, SSPTE_RW), KSTATUS_SUCCESS);
+    CHECK_EQ(level_table(&pt, PT_LEVEL_PDPT, PAGE_SIZE_1G)[pt_index(PAGE_SIZE_1G, PT_LEVEL_PDPT)], MAP_PHYS | 0x83);
+    CHECK_EQ(pagetable_map(&pt, PAGE_SIZE_2M, MAP_PHYS, PAGE_SIZE_2M, SSPTE_RW), KSTATUS_SUCCESS);
+    CHECK_EQ(level_table(&pt, PT_LEVEL_PD, PAGE_SIZE_2M)[pt_index(PAGE_SIZE_2M, PT_LEVEL_PD)], MAP_PHYS | 0x83);
+
+    // Write-only has no bit 0, which is P in paging, and is still present.
+    CHECK_EQ(pagetable_map(&pt, 0x3000, MAP_PHYS, PAGE_SIZE, SSPTE_WRITE), KSTATUS_SUCCESS);
+    CHECK_EQ(pagetable_translate(&pt, 0x3000, &phys, &size), KSTATUS_SUCCESS);
+    CHECK_EQ(phys, MAP_PHYS);
+    CHECK_EQ(pagetable_unmap(&pt, 0x3000, PAGE_SIZE), KSTATUS_SUCCESS);
+    CHECK_EQ(pagetable_translate(&pt, 0x3000, &phys, &size), KSTATUS_NOT_FOUND);
+
+    // Neither right, and the bits EPT has but legacy-mode VT-d has no use for.
+    uint64_t before = arena.handed_out;
+    CHECK_EQ(pagetable_map(&pt, 0x5000, MAP_PHYS, PAGE_SIZE, 0), KSTATUS_INVALID_ARGUMENT);
+    CHECK_EQ(pagetable_map(&pt, 0x5000, MAP_PHYS, PAGE_SIZE, SSPTE_RW | EPTE_EXEC), KSTATUS_INVALID_ARGUMENT);
+    CHECK_EQ(pagetable_map(&pt, 0x5000, MAP_PHYS, PAGE_SIZE, SSPTE_RW | EPT_WB), KSTATUS_INVALID_ARGUMENT);
+    CHECK_EQ(pagetable_map(&pt, 0x5000, MAP_PHYS, PAGE_SIZE, SSPTE_RW | PTE_HUGE), KSTATUS_INVALID_ARGUMENT);
+    CHECK_EQ(arena.handed_out, before);
+
+    arena_finish();
+}
+
 int main(void) {
     test_new();
     test_map_4k();
@@ -612,5 +650,6 @@ int main(void) {
     test_translate_refuses();
     test_ept_map_translate_unmap();
     test_ept_map_refuses();
+    test_vtd_map();
     return test_result();
 }

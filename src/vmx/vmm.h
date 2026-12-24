@@ -30,6 +30,10 @@ kstatus_t vmm_cpu_launch(const boot_caller_state_t *caller);
 // Without VPID, every VM entry does it anyway.
 void vmm_flush_guest_tlb(void);
 
+// Sets the boot CPU's VMX-preemption timer again after it ran out, for its next
+// look for blocked DMA.
+void vmm_restart_fault_poll(void);
+
 // Where the VMM reads a page of guest 0's memory, or nullptr if the guest can't
 // reach it or the HHDM doesn't cover it. As a pt_virt_fn it lets the VMM walk the
 // guest's own page tables.

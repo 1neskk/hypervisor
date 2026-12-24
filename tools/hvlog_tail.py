@@ -2,11 +2,13 @@
 """Tail the hypervisor's RAM log ring over PCIe DMA (PCILeech + LeechCore).
 
 The ring's layout is in src/log/hvlog.h. hvboot reserves it, at physical 8 GiB
-when it can, and prints its address on screen. This runs on the second
-machine, and needs nothing from the target, so it still works after the target hangs.
+when it can, and prints its address on screen. This runs on the second machine.
+
+Once the VMM turns VT-d on, it blocks these reads until the target resets. Leave
+this running over the reset, and it prints what it missed.
 
     pip install leechcorepyc
-    python3 tools/hvlog_tail.py                 # follow this boot, like tail -f
+    python3 tools/hvlog_tail.py                 # follow the log, like tail -f
     python3 tools/hvlog_tail.py --once          # print this boot's log and exit
     python3 tools/hvlog_tail.py --prev --once   # include the previous run's text
     python3 tools/hvlog_tail.py --pa 0x7a3b2000 --out hv.log

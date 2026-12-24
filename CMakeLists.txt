@@ -80,6 +80,8 @@ add_executable(kernel
   src/vmx/insn.c
   src/vmx/startup.c
   src/vmx/vmm.c
+  src/vtd/remap.c
+  src/vtd/vtd.c
 )
 
 set_target_properties(kernel PROPERTIES

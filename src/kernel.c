@@ -13,6 +13,7 @@
 #include "mm/pagetable.h"
 #include "mm/pmm.h"
 #include "vmx/vmm.h"
+#include "vtd/vtd.h"
 #include "serial.h"
 
 static uint64_t bss_probe[512];
@@ -20,7 +21,7 @@ static uint64_t bss_probe[512];
 static kstatus_t init_pagetables(boot_info_t *boot_info);
 static kstatus_t pagetable_self_test(void);
 static kstatus_t init_heap(void);
-static kstatus_t collect_holes(const boot_info_t *boot_info, phys_holes_t *holes);
+static kstatus_t collect_holes(const boot_info_t *boot_info, const acpi_platform_t *platform, phys_holes_t *holes);
 
 static pagetable_t vmm_pt;
 static heap_t vmm_heap;
@@ -143,10 +144,16 @@ kstatus_t kernel_init(boot_info_t *boot_info, uint64_t rsp, uint64_t cr3) {
     }
 
     phys_holes_t holes = {0};
-    status = collect_holes(boot_info, &holes);
+    status = collect_holes(boot_info, acpi_platform(), &holes);
     if (kstatus_failed(status)) {
         return status;
     }
+
+    status = vtd_init(acpi_platform(), &holes);
+    if (kstatus_failed(status)) {
+        return status;
+    }
+    acpi_hide_dmar();
 
     status = vmm_init(&holes);
     if (kstatus_failed(status)) {
@@ -174,8 +181,9 @@ static bool vmm_block(uint32_t type) {
            || type == boot_mem_type_vmm_pool || type == boot_mem_type_log;
 }
 
-// Guest 0 owns everything except the blocks hvboot gave the VMM (invariant 6).
-static kstatus_t collect_holes(const boot_info_t *boot_info, phys_holes_t *holes) {
+// Guest 0 owns everything except the blocks hvboot gave the VMM (invariant 6) and
+// the VT-d registers, which could turn the protection off.
+static kstatus_t collect_holes(const boot_info_t *boot_info, const acpi_platform_t *platform, phys_holes_t *holes) {
     const boot_mem_region_t *map = phys_to_virt(boot_info->mem_map);
     kstatus_t status = KSTATUS_SUCCESS;
     uint64_t base = 0;
@@ -184,6 +192,10 @@ static kstatus_t collect_holes(const boot_info_t *boot_info, phys_holes_t *holes
             base = map[i].base;
             status = phys_holes_add(holes, base, map[i].size);
         }
+    }
+    for (uint32_t i = 0; kstatus_succeeded(status) && i < platform->dmar.unit_count; i++) {
+        base = platform->dmar_units[i].reg_phys;
+        status = phys_holes_add(holes, base, platform->dmar_units[i].reg_size);
     }
     if (kstatus_failed(status)) {
         puts("[kernel] ERROR: Can't keep guest 0 out of the VMM range at ");

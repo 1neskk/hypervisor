@@ -15,6 +15,13 @@ const pt_format_t pt_format_ept = {
     .map_flags = EPTE_RWX | EPTE_MEM_TYPE_MASK | EPTE_IGNORE_PAT,
 };
 
+const pt_format_t pt_format_vtd = {
+    .present = SSPTE_RW,
+    .table = SSPTE_RW,
+    .leaf = 0,
+    .map_flags = SSPTE_RW,
+};
+
 // Bits 63:47 must be all zeros (low half) or all ones (high half).
 static bool canonical(uint64_t addr) {
     uint64_t high = addr >> (PT_LINEAR_BITS - 1);

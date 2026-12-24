@@ -111,6 +111,11 @@ kstatus_t acpi_table_map(const acpi_tables_t *tables, uint64_t phys, const char 
 kstatus_t acpi_table_find(const acpi_tables_t *tables, const char *sig, uint32_t instance,
                           const acpi_sdt_header_t **table_out);
 
+// Gives every table signed `from` the signature `to`, in place, and returns how many
+// it renamed. Checksums move along, so a good one stays good. The map function has
+// to return writable memory.
+uint32_t acpi_tables_rename(const acpi_tables_t *tables, const char *from, const char *to);
+
 // Every ACPI checksum requires the bytes to sum to 0 (mod 256).
 bool acpi_checksum_ok(const void *data, uint64_t len);
 

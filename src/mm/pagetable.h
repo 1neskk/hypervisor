@@ -5,8 +5,9 @@
 #include "mm/page.h"
 #include "status.h"
 
-// Four-level tables in two formats: paging for the VMM, EPT for each guest. The
-// walk, PS bit and address field are the same, and pt_format_t has the rest.
+// Four-level tables in three formats: paging for the VMM, EPT for each guest and
+// VT-d second-stage for devices. The walk, PS bit and address field are the same,
+// and pt_format_t has the rest.
 
 // SDM Vol. 3A, "Linear-Address Translation with 4-Level Paging and 5-Level Paging".
 #define PT_LEVELS     4
@@ -59,6 +60,13 @@
 #define EPTE_MEM_TYPE_MASK  (7ull << EPTE_MEM_TYPE_SHIFT)
 #define EPTE_IGNORE_PAT     (1ull << 6)
 
+// A VT-d second-stage entry is present when R or W is set. X, bit 2, is for execute
+// requests, which need a PASID. Units without snoop control reserve SNP.
+// VT-d 4.0, "Second-Stage Translation" and "Second-Stage Paging Entries"
+#define SSPTE_READ  (1ull << 0)
+#define SSPTE_WRITE (1ull << 1)
+#define SSPTE_RW    (SSPTE_READ | SSPTE_WRITE)
+
 typedef struct {
     uint64_t present;   // an entry is present when (entry & present) != 0
     uint64_t table;     // bits besides the address in an entry that points at a table
@@ -73,6 +81,9 @@ extern const pt_format_t pt_format_paging;
 // Table entries allow R, W and X so the leaf alone decides. A leaf gets only
 // what the caller passes.
 extern const pt_format_t pt_format_ept;
+
+// As EPT, with only R and W.
+extern const pt_format_t pt_format_vtd;
 
 static inline uint64_t pt_page_size(int level) {
     return 1ull << (PAGE_SHIFT + PT_INDEX_BITS * (PT_LEVEL_PT - level));
@@ -89,9 +100,9 @@ typedef kstatus_t (*pt_alloc_fn)(uint64_t *phys_out);
 typedef void *(*pt_virt_fn)(uint64_t table_phys);
 
 typedef struct {
-    uint64_t           root_phys;     // physical address of the PML4, for CR3 or the EPTP
+    uint64_t           root_phys;     // physical address of the PML4, for CR3, the EPTP or a context entry
     void              *root;          // virtual address of the PML4
-    const pt_format_t *format;        // pt_format_paging or pt_format_ept
+    const pt_format_t *format;        // one of the three above
     uint64_t           max_page_size; // largest page a leaf may map: PAGE_SIZE_1G, PAGE_SIZE_2M or PAGE_SIZE
     pt_alloc_fn        alloc;
     pt_virt_fn         to_virt;
@@ -101,7 +112,8 @@ kstatus_t pagetable_new(pagetable_t *pt, const pt_format_t *format, pt_alloc_fn 
                         uint64_t max_page_size);
 
 // Uses the largest pages that fit. flags are bits of the format's map_flags, and
-// an EPT leaf needs R, W or X to be present. In EPT, virt is guest-physical.
+// must make an EPT or VT-d leaf present. virt is guest-physical in EPT, and the
+// address a device puts on the bus in VT-d.
 kstatus_t pagetable_map(pagetable_t *pt, uint64_t virt, uint64_t base_phys, uint64_t size, uint64_t flags);
 kstatus_t pagetable_unmap(pagetable_t *pt, uint64_t virt, uint64_t size);
 

@@ -130,7 +130,8 @@ qemu-system-x86_64 \
     -m 512M \
     -cpu host \
     -accel kvm \
-    -machine q35 \
+    -machine q35,kernel-irqchip=split \
+    -device intel-iommu,intremap=on \
     -drive if=pflash,format=raw,readonly=on,file=OVMF_CODE.fd \
     -drive if=pflash,format=raw,file=OVMF_VARS.fd \
     -drive file=fat:rw:esp,format=raw \
@@ -144,7 +145,8 @@ qemu-system-x86_64 \
   -cpu host` on a host with nested virtualization enabled. Nested virtualization is on
   when `/sys/module/kvm_intel/parameters/nested` reads `Y`. A Linux that runs under this
   VMM has no VMX, so it can't run these boots.
-- For VT-d work, add `-machine q35,kernel-irqchip=split -device intel-iommu,intremap=on`.
+- `-device intel-iommu` gives the machine a VT-d unit, and needs the split irqchip for
+  `intremap=on`. The kernel refuses to start without a DMAR table.
 - For SMP work, add `-smp 4` or more.
 
 ## Testing

@@ -317,6 +317,37 @@ static void test_find_checks_each_table(void) {
     CHECK_EQ(acpi_table_phys(&empty, 0), 0);
 }
 
+static void test_rename(void) {
+    acpi_tables_t tables;
+    const acpi_sdt_header_t *table;
+
+    // Every match is renamed, among an empty slot and an entry outside memory. The
+    // second one's bad checksum stays bad by as much.
+    standard_layout();
+    const uint64_t entries[] = {0, OUTSIDE, SSDT1_PHYS, APIC_PHYS, SSDT2_PHYS};
+    put_xsdt(entries, 5);
+    at(SSDT2_PHYS)[offsetof(acpi_sdt_header_t, checksum)] += 3;
+    static uint8_t before[FAKE_SIZE];
+    memcpy(before, fake_mem, sizeof before);
+
+    CHECK_EQ(acpi_tables_init(&tables, RSDP_PHYS, fake_map, nullptr), KSTATUS_SUCCESS);
+    CHECK_EQ(acpi_tables_rename(&tables, "SSDT", "XSDS"), 2);
+    CHECK_EQ(acpi_table_map(&tables, SSDT1_PHYS, "XSDS", &table), KSTATUS_SUCCESS);
+    CHECK_EQ(acpi_table_map(&tables, SSDT2_PHYS, "XSDS", &table), KSTATUS_BAD_CHECKSUM);
+    at(SSDT2_PHYS)[offsetof(acpi_sdt_header_t, checksum)] -= 3;
+    CHECK_EQ(acpi_table_map(&tables, SSDT2_PHYS, "XSDS", &table), KSTATUS_SUCCESS);
+    CHECK_EQ(acpi_tables_rename(&tables, "SSDT", "XSDS"), 0);
+
+    // Only the two signatures and checksums differ.
+    const uint64_t renamed[] = {SSDT1_PHYS, SSDT2_PHYS};
+    for (size_t i = 0; i < 2; i++) {
+        uint8_t *old = before + (renamed[i] - FAKE_BASE);
+        memcpy(old, at(renamed[i]), 4);
+        old[offsetof(acpi_sdt_header_t, checksum)] = at(renamed[i])[offsetof(acpi_sdt_header_t, checksum)];
+    }
+    CHECK(memcmp(before, fake_mem, sizeof before) == 0);
+}
+
 static void test_checksum(void) {
     const uint8_t sums_to_zero[] = {0x01, 0xFF};      // 0x100
     const uint8_t sums_to_one[] = {0x80, 0x80, 0x01}; // 0x101
@@ -333,6 +364,7 @@ int main(void) {
     test_refuses_bad_rsdps();
     test_refuses_bad_roots();
     test_find_checks_each_table();
+    test_rename();
     test_checksum();
     return test_result();
 }

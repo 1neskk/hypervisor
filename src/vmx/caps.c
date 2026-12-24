@@ -168,9 +168,9 @@ const vmx_feature_t vmx_features[] = {
     {"enable XSAVES/XRSTORS",               VMX_FEATURE_PROC2, VMX_PROC2_XSAVES,                   false, false},
     {"enable user wait and pause",          VMX_FEATURE_PROC2, VMX_PROC2_USER_WAIT_PAUSE,          false, false},
 
-    // Would time background slices, a v2 option.
-    {"VMX-preemption timer",                VMX_FEATURE_PIN,   VMX_PIN_PREEMPTION_TIMER,           false, false},
-    {"save VMX-preemption timer value",     VMX_FEATURE_EXIT,  VMX_EXIT_SAVE_PREEMPTION_TIMER,     false, false},
+    // The boot CPU's clock for polling the VT-d units for blocked DMA.
+    {"VMX-preemption timer",                VMX_FEATURE_PIN,   VMX_PIN_PREEMPTION_TIMER,           false, true},
+    {"save VMX-preemption timer value",     VMX_FEATURE_EXIT,  VMX_EXIT_SAVE_PREEMPTION_TIMER,     false, true},
 };
 
 const size_t vmx_feature_count = sizeof vmx_features / sizeof vmx_features[0];

@@ -364,15 +364,13 @@ static void report_mcfg(void) {
     }
 }
 
-// VT-d keeps guest devices from DMA into the VMM, so the design needs it, but
-// nothing programs it before M4. Until then a missing DMAR only warns.
+// Without VT-d, any device of the guest could write over the VMM.
 static kstatus_t read_dmar(heap_t *heap) {
     const acpi_sdt_header_t *header;
     kstatus_t status = acpi_table_find(&tables, ACPI_SIG_DMAR, 0, &header);
     if (status == KSTATUS_NOT_FOUND) {
-        puts("[acpi] WARNING: No DMAR: VT-d is off in firmware setup, or absent. "
-             "M4 (DMA and interrupt remapping) needs it.\n");
-        return KSTATUS_SUCCESS;
+        puts("[acpi] ERROR: No DMAR, so the VMM can't block DMA to its memory. Turn VT-d on in firmware setup.\n");
+        return status;
     }
     if (kstatus_failed(status)) {
         puts("[acpi] ERROR: The DMAR is invalid: ");
@@ -563,4 +561,13 @@ kstatus_t acpi_init(uint64_t rsdp_phys, heap_t *heap) {
 
 const acpi_platform_t *acpi_platform(void) {
     return platform_ready ? &platform : nullptr;
+}
+
+// Taking it out of the XSDT would move entries that firmware may still add to. Xen
+// hides it under the same name.
+void acpi_hide_dmar(void) {
+    uint32_t renamed = acpi_tables_rename(&tables, ACPI_SIG_DMAR, "XMAR");
+    puts("[acpi] hid the DMAR from guest 0, tables renamed to XMAR: ");
+    putdec(renamed);
+    puts("\n");
 }

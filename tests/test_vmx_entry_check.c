@@ -616,6 +616,10 @@ static void test_exit_and_entry_controls(void) {
     vmcs_set_bits(VMCS_EXIT_CONTROLS, VMX_EXIT_SAVE_PREEMPTION_TIMER);
     EXPECT_FAIL(&target, SEC_EXIT, VMCS_EXIT_CONTROLS);
 
+    // With it, as on the boot CPU, which polls the VT-d units.
+    vmcs_set_bits(VMCS_PIN_CONTROLS, VMX_PIN_PREEMPTION_TIMER);
+    EXPECT_PASS(&target);
+
     // An MSR-store area that isn't 16-byte aligned.
     build(&target, GUEST_A);
     vmcs_write(VMCS_EXIT_MSR_STORE_COUNT, 1);

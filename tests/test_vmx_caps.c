@@ -311,6 +311,11 @@ static void test_missing_counts_required_features(void) {
     CHECK_EQ(vmx_caps_missing(&caps), 1);
 
     caps = full;
+    caps.pinbased.may_be_1 &= ~VMX_PIN_PREEMPTION_TIMER;
+    caps.exit.may_be_1 &= ~VMX_EXIT_SAVE_PREEMPTION_TIMER;
+    CHECK_EQ(vmx_caps_missing(&caps), 2);
+
+    caps = full;
     caps.basic = BASIC(0x4, 0x1000, VMX_MEM_TYPE_UC);
     CHECK_EQ(vmx_caps_missing(&caps), 1);
 

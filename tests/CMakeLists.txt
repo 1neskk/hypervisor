@@ -54,3 +54,4 @@ add_host_test(test_acpi_madt test_acpi_madt.c ${KERNEL_SRC}/acpi/madt.c ${KERNEL
 add_host_test(test_acpi_mcfg test_acpi_mcfg.c ${KERNEL_SRC}/acpi/mcfg.c ${KERNEL_SRC}/acpi/tables.c)
 add_host_test(test_acpi_fadt test_acpi_fadt.c ${KERNEL_SRC}/acpi/fadt.c ${KERNEL_SRC}/acpi/tables.c)
 add_host_test(test_acpi_dmar test_acpi_dmar.c ${KERNEL_SRC}/acpi/dmar.c ${KERNEL_SRC}/acpi/tables.c)
+add_host_test(test_vtd_remap test_vtd_remap.c ${KERNEL_SRC}/vtd/remap.c ${KERNEL_SRC}/mm/holes.c ${KERNEL_SRC}/mm/pagetable.c)

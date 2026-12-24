@@ -174,3 +174,21 @@ kstatus_t acpi_table_find(const acpi_tables_t *tables, const char *sig, uint32_t
 
     return KSTATUS_NOT_FOUND;
 }
+
+uint32_t acpi_tables_rename(const acpi_tables_t *tables, const char *from, const char *to) {
+    uint32_t renamed = 0;
+    for (uint32_t i = 0; i < tables->count; i++) {
+        uint64_t phys = acpi_table_phys(tables, i);
+        acpi_sdt_header_t *header = phys ? (acpi_sdt_header_t *)tables->map(tables->map_ctx, phys, sizeof *header)
+                                         : nullptr;
+        if (!header || !signature_is(header->signature, from, sizeof header->signature)) {
+            continue;
+        }
+        for (size_t c = 0; c < sizeof header->signature; c++) {
+            header->checksum += (uint8_t)header->signature[c] - (uint8_t)to[c];
+            header->signature[c] = to[c];
+        }
+        renamed++;
+    }
+    return renamed;
+}

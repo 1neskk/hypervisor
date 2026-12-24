@@ -45,6 +45,9 @@ static struct {
     uint64_t msr_bitmap_phys;
 } vmcs_config;
 
+// How often the boot CPU looks for blocked DMA: about 0.3 s on the target.
+#define FAULT_POLL_TSC_TICKS (1ull << 30)
+
 static kstatus_t check_cpu(void) {
     cpuid_regs_t regs = cpuid(CPUID_LEAF_VENDOR, 0);
     if (regs.ebx != CPUID_VENDOR_INTEL_EBX || regs.edx != CPUID_VENDOR_INTEL_EDX
@@ -199,6 +202,8 @@ static kstatus_t build_guest0_ept(const phys_holes_t *holes) {
     }
     report_mtrrs(&mtrr);
 
+    // Not in the shared list: for devices, the whole interrupt range around this page
+    // is left out already.
     phys_holes_t unmapped = *holes;
     uint64_t xapic_phys = rdmsr(IA32_APIC_BASE) & IA32_APIC_BASE_ADDR_MASK;
     if (hhdm_covers(xapic_phys, XAPIC_SIZE)) {
@@ -414,6 +419,14 @@ kstatus_t vmm_init(const phys_holes_t *holes) {
 
 const vmx_caps_t *vmm_caps(void) {
     return &vmx_caps;
+}
+
+static uint64_t fault_poll_timer_value(void) {
+    return FAULT_POLL_TSC_TICKS >> (vmx_caps.misc & VMX_MISC_PREEMPTION_TIMER_RATE_MASK);
+}
+
+void vmm_restart_fault_poll(void) {
+    vmcs_write(VMCS_GUEST_PREEMPTION_TIMER, fault_poll_timer_value());
 }
 
 void vmm_flush_guest_tlb(void) {
@@ -657,11 +670,14 @@ static kstatus_t write_controls(const boot_caller_state_t *caller, uint64_t gues
     uint64_t cr0_mask = (caps->cr0_fixed0 | ~caps->cr0_fixed1) & ~(CR0_PE | CR0_PG);
     uint64_t cr4_mask = caps->cr4_fixed0 | ~caps->cr4_fixed1;
 
+    // Only the boot CPU polls for blocked DMA. The timer keeps its count over other
+    // exits, and vmx_caps_missing() checked that both controls exist.
+    bool polls = this_cpu()->boot_cpu;
     const vmcs_field_t fields[] = {
-        {VMCS_PIN_CONTROLS, vmcs_config.pin},
+        {VMCS_PIN_CONTROLS, vmcs_config.pin | (polls ? VMX_PIN_PREEMPTION_TIMER : 0)},
         {VMCS_PROC_CONTROLS, vmcs_config.proc},
         {VMCS_PROC_CONTROLS2, vmcs_config.proc2},
-        {VMCS_EXIT_CONTROLS, vmcs_config.exit},
+        {VMCS_EXIT_CONTROLS, vmcs_config.exit | (polls ? VMX_EXIT_SAVE_PREEMPTION_TIMER : 0)},
         {VMCS_ENTRY_CONTROLS, entry},
         {VMCS_EXCEPTION_BITMAP, 0},
         {VMCS_PF_ERROR_MASK, 0},
@@ -685,6 +701,9 @@ static kstatus_t write_controls(const boot_caller_state_t *caller, uint64_t gues
     }
     if (kstatus_succeeded(status) && (vmcs_config.proc2 & VMX_PROC2_XSAVES)) {
         status = vmx_vmwrite(VMCS_XSS_EXITING_BITMAP, 0); // no XSAVES or XRSTORS exits
+    }
+    if (kstatus_succeeded(status) && polls) {
+        status = vmx_vmwrite(VMCS_GUEST_PREEMPTION_TIMER, fault_poll_timer_value());
     }
     return status;
 }

@@ -21,6 +21,7 @@
 #include "vmx/startup.h"
 #include "vmx/vmcs.h"
 #include "vmx/vmm.h"
+#include "vtd/vtd.h"
 
 // Guest 0's exit handlers. It owns nearly the whole machine, so only what VMX
 // always makes exit, or what the VMM must hide, gets here. Any other exit is a
@@ -606,6 +607,13 @@ static void exit_ept_violation(guest_regs_t *regs) {
     inject_gp();
 }
 
+// Only the boot CPU sets the timer, so only it polls the VT-d units.
+static void exit_preemption_timer(guest_regs_t *regs) {
+    (void)regs;
+    vtd_report_faults();
+    vmm_restart_fault_poll();
+}
+
 static exit_handler_fn *const exit_handlers[VMX_EXIT_REASON_COUNT] = {
     [VMX_EXIT_TRIPLE_FAULT]   = exit_triple_fault,
     [VMX_EXIT_INIT]           = exit_init,
@@ -629,6 +637,7 @@ static exit_handler_fn *const exit_handlers[VMX_EXIT_REASON_COUNT] = {
     [VMX_EXIT_EPT_VIOLATION]  = exit_ept_violation,
     [VMX_EXIT_EPT_MISCONFIG]  = exit_ept_misconfig,
     [VMX_EXIT_INVEPT]         = exit_undefined,
+    [VMX_EXIT_PREEMPTION_TIMER] = exit_preemption_timer,
     [VMX_EXIT_INVVPID]        = exit_undefined,
     [VMX_EXIT_XSETBV]         = exit_xsetbv,
     [VMX_EXIT_VMFUNC]         = exit_undefined,
