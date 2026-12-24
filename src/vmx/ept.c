@@ -6,45 +6,6 @@
 // as it checks linear ones, so it maps nothing at or above this.
 #define EPT_LIMIT_MAX (1ull << (PT_LINEAR_BITS - 1))
 
-static bool holes_valid(uint64_t limit, const ept_hole_t *holes, size_t count) {
-    for (size_t i = 0; i < count; i++) {
-        uint64_t base = holes[i].base, size = holes[i].size;
-        if (size == 0 || ((base | size) & PAGE_MASK) || base > limit || size > limit - base) {
-            return false;
-        }
-        for (size_t j = 0; j < i; j++) {
-            if (base < holes[j].base + holes[j].size && holes[j].base < base + size) {
-                return false;
-            }
-        }
-    }
-    return true;
-}
-
-static bool in_hole(const ept_hole_t *holes, size_t count, uint64_t addr) {
-    for (size_t i = 0; i < count; i++) {
-        if (addr - holes[i].base < holes[i].size) {
-            return true;
-        }
-    }
-    return false;
-}
-
-// The lowest address above addr where a hole starts or ends, or UINT64_MAX.
-static uint64_t hole_next_edge(const ept_hole_t *holes, size_t count, uint64_t addr) {
-    uint64_t edge = UINT64_MAX;
-    for (size_t i = 0; i < count; i++) {
-        uint64_t end = holes[i].base + holes[i].size;
-        if (holes[i].base > addr && holes[i].base < edge) {
-            edge = holes[i].base;
-        }
-        if (end > addr && end < edge) {
-            edge = end;
-        }
-    }
-    return edge;
-}
-
 // The EPT memory-type encodings are the MTRR ones.
 static kstatus_t map_run(pagetable_t *ept, uint64_t start, uint64_t end, uint8_t type) {
     if (start == end) {
@@ -54,11 +15,9 @@ static kstatus_t map_run(pagetable_t *ept, uint64_t start, uint64_t end, uint8_t
     return pagetable_map(ept, start, start, end - start, flags);
 }
 
-kstatus_t ept_map_identity(pagetable_t *ept, const mtrr_state_t *mtrr, uint64_t limit, const ept_hole_t *holes,
-                           size_t hole_count) {
-    if (!ept || ept->format != &pt_format_ept || !mtrr || (hole_count && !holes) || limit == 0
-        || (limit & PAGE_MASK) || limit > EPT_LIMIT_MAX || limit > (1ull << mtrr->phys_bits)
-        || !holes_valid(limit, holes, hole_count)) {
+kstatus_t ept_map_identity(pagetable_t *ept, const mtrr_state_t *mtrr, uint64_t limit, const phys_holes_t *holes) {
+    if (!ept || ept->format != &pt_format_ept || !mtrr || !holes || limit == 0 || (limit & PAGE_MASK)
+        || limit > EPT_LIMIT_MAX || limit > (1ull << mtrr->phys_bits)) {
         return KSTATUS_INVALID_ARGUMENT;
     }
 
@@ -68,11 +27,11 @@ kstatus_t ept_map_identity(pagetable_t *ept, const mtrr_state_t *mtrr, uint64_t 
     uint8_t run_type = 0;
     for (uint64_t at = 0; at < limit;) {
         uint64_t end = mtrr_next_edge(mtrr, at);
-        uint64_t hole_edge = hole_next_edge(holes, hole_count, at);
+        uint64_t hole_edge = phys_holes_next_edge(holes, at);
         end = end < hole_edge ? end : hole_edge;
         end = end < limit ? end : limit;
 
-        bool mapped = !in_hole(holes, hole_count, at);
+        bool mapped = !phys_holes_contain(holes, at);
         uint8_t type = mtrr_type(mtrr, at);
         if (!mapped || at != run_end || type != run_type) {
             kstatus_t status = map_run(ept, run_start, run_end, run_type);

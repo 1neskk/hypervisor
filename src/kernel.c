@@ -9,6 +9,7 @@
 #include "log/hvlog.h"
 #include "mm/hhdm.h"
 #include "mm/heap.h"
+#include "mm/holes.h"
 #include "mm/pagetable.h"
 #include "mm/pmm.h"
 #include "vmx/vmm.h"
@@ -19,6 +20,7 @@ static uint64_t bss_probe[512];
 static kstatus_t init_pagetables(boot_info_t *boot_info);
 static kstatus_t pagetable_self_test(void);
 static kstatus_t init_heap(void);
+static kstatus_t collect_holes(const boot_info_t *boot_info, phys_holes_t *holes);
 
 static pagetable_t vmm_pt;
 static heap_t vmm_heap;
@@ -140,7 +142,13 @@ kstatus_t kernel_init(boot_info_t *boot_info, uint64_t rsp, uint64_t cr3) {
         return status;
     }
 
-    status = vmm_init(boot_info);
+    phys_holes_t holes = {0};
+    status = collect_holes(boot_info, &holes);
+    if (kstatus_failed(status)) {
+        return status;
+    }
+
+    status = vmm_init(&holes);
     if (kstatus_failed(status)) {
         return status;
     }
@@ -159,6 +167,32 @@ kstatus_t kernel_init_ap(void) {
     exception_load();
     write_cr3(vmm_pt.root_phys);
     return KSTATUS_SUCCESS;
+}
+
+static bool vmm_block(uint32_t type) {
+    return type == boot_mem_type_kernel || type == boot_mem_type_page_table || type == boot_mem_type_boot_data
+           || type == boot_mem_type_vmm_pool || type == boot_mem_type_log;
+}
+
+// Guest 0 owns everything except the blocks hvboot gave the VMM (invariant 6).
+static kstatus_t collect_holes(const boot_info_t *boot_info, phys_holes_t *holes) {
+    const boot_mem_region_t *map = phys_to_virt(boot_info->mem_map);
+    kstatus_t status = KSTATUS_SUCCESS;
+    uint64_t base = 0;
+    for (uint64_t i = 0; kstatus_succeeded(status) && i < boot_info->mem_map_cnt; i++) {
+        if (vmm_block(map[i].type)) {
+            base = map[i].base;
+            status = phys_holes_add(holes, base, map[i].size);
+        }
+    }
+    if (kstatus_failed(status)) {
+        puts("[kernel] ERROR: Can't keep guest 0 out of the VMM range at ");
+        puthex(base);
+        puts(": ");
+        puts(kstatus_str(status));
+        puts("\n");
+    }
+    return status;
 }
 
 static kstatus_t vmm_pt_alloc(uint64_t *phys_out) {

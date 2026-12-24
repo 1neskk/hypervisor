@@ -42,9 +42,6 @@ static struct {
     uint64_t msr_bitmap_phys;
 } vmcs_config;
 
-// hvboot hands over at most HVBOOT_MAX_BLOCKS (HvBoot.h).
-#define VMM_BLOCKS_MAX 64
-
 static kstatus_t check_cpu(void) {
     cpuid_regs_t regs = cpuid(CPUID_LEAF_VENDOR, 0);
     if (regs.ebx != CPUID_VENDOR_INTEL_EBX || regs.edx != CPUID_VENDOR_INTEL_EDX
@@ -184,31 +181,7 @@ static kstatus_t ept_alloc(uint64_t *phys_out) {
     return pmm_alloc(1, PAGE_SIZE, phys_out);
 }
 
-static bool vmm_block(uint32_t type) {
-    return type == boot_mem_type_kernel || type == boot_mem_type_page_table || type == boot_mem_type_boot_data
-           || type == boot_mem_type_vmm_pool || type == boot_mem_type_log;
-}
-
-// Guest 0 owns all memory except the blocks hvboot gave the VMM (invariant 6).
-// The map lists them sorted and apart from each other.
-static kstatus_t collect_vmm_blocks(const boot_info_t *boot_info, ept_hole_t *holes, size_t *count) {
-    const boot_mem_region_t *map = phys_to_virt(boot_info->mem_map);
-    size_t n = 0;
-    for (uint64_t i = 0; i < boot_info->mem_map_cnt; i++) {
-        if (!vmm_block(map[i].type)) {
-            continue;
-        }
-        if (n == VMM_BLOCKS_MAX) {
-            puts("[ept] ERROR: The memory map lists more VMM blocks than the VMM keeps.\n");
-            return KSTATUS_NOT_SUPPORTED;
-        }
-        holes[n++] = (ept_hole_t){.base = map[i].base, .size = map[i].size};
-    }
-    *count = n;
-    return KSTATUS_SUCCESS;
-}
-
-static kstatus_t build_guest0_ept(const boot_info_t *boot_info) {
+static kstatus_t build_guest0_ept(const phys_holes_t *holes) {
     if ((cpuid(CPUID_LEAF_FEATURES, 0).edx & CPUID_FEATURES_EDX_MTRR) == 0) {
         puts("[mtrr] ERROR: The CPU has no MTRRs to take guest 0's memory types from.\n");
         return KSTATUS_NOT_SUPPORTED;
@@ -223,13 +196,6 @@ static kstatus_t build_guest0_ept(const boot_info_t *boot_info) {
     }
     report_mtrrs(&mtrr);
 
-    ept_hole_t holes[VMM_BLOCKS_MAX];
-    size_t hole_count;
-    status = collect_vmm_blocks(boot_info, holes, &hole_count);
-    if (kstatus_failed(status)) {
-        return status;
-    }
-
     uint64_t max_page_size = PAGE_SIZE;
     if (vmx_caps.ept_vpid_cap & VMX_EPT_PAGE_1G) {
         max_page_size = PAGE_SIZE_1G;
@@ -243,7 +209,7 @@ static kstatus_t build_guest0_ept(const boot_info_t *boot_info) {
 
     status = pagetable_new(&guest0_ept, &pt_format_ept, ept_alloc, phys_to_virt, max_page_size);
     if (kstatus_succeeded(status)) {
-        status = ept_map_identity(&guest0_ept, &mtrr, limit, holes, hole_count);
+        status = ept_map_identity(&guest0_ept, &mtrr, limit, holes);
     }
     if (kstatus_failed(status)) {
         puts("[ept] ERROR: Could not build guest 0's EPT: ");
@@ -253,15 +219,15 @@ static kstatus_t build_guest0_ept(const boot_info_t *boot_info) {
     }
 
     uint64_t hidden = 0;
-    for (size_t i = 0; i < hole_count; i++) {
-        hidden += holes[i].size;
+    for (uint32_t i = 0; i < holes->count; i++) {
+        hidden += holes->hole[i].size;
     }
     vmcs_config.eptp = ept_pointer(&guest0_ept);
     puts("[ept] guest 0: identity map of [0, ");
     puthex(limit);
     puts(") less ");
-    putdec(hole_count);
-    puts(" VMM blocks, ");
+    putdec(holes->count);
+    puts(" holes, ");
     putdec(hidden / 1024);
     puts(" KiB, largest page ");
     putdec(max_page_size / 1024);
@@ -348,7 +314,7 @@ static kstatus_t choose_controls(void) {
     return KSTATUS_SUCCESS;
 }
 
-kstatus_t vmm_init(const boot_info_t *boot_info) {
+kstatus_t vmm_init(const phys_holes_t *holes) {
     kstatus_t status = check_cpu();
     if (kstatus_failed(status)) {
         return status;
@@ -379,7 +345,7 @@ kstatus_t vmm_init(const boot_info_t *boot_info) {
     kv("[vmx] MAXPHYADDR ", phys_bits);
     status = choose_controls();
     if (kstatus_succeeded(status)) {
-        status = build_guest0_ept(boot_info);
+        status = build_guest0_ept(holes);
     }
     if (kstatus_failed(status)) {
         return status;

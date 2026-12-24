@@ -56,6 +56,7 @@ add_executable(kernel
   src/acpi/mcfg.c
   src/acpi/tables.c
   src/mm/hhdm.c
+  src/mm/holes.c
   src/mm/frame_alloc.c
   src/mm/pmm.c
   src/mm/pagetable.c

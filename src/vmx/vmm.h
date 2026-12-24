@@ -3,6 +3,7 @@
 
 #include <stdint.h>
 #include "boot_info.h"
+#include "mm/holes.h"
 #include "status.h"
 #include "vmx/caps.h"
 
@@ -11,8 +12,9 @@
 #define VMM_GUEST0_VPID 1u
 
 // Runs once, on the boot CPU. Checks and reports its VMX capabilities, then
-// prepares what every VMCS shares: guest 0's EPT, the MSR bitmap, the controls.
-kstatus_t vmm_init(const boot_info_t *boot_info);
+// prepares what every VMCS shares: guest 0's EPT, which leaves out the holes, the
+// MSR bitmap and the controls.
+kstatus_t vmm_init(const phys_holes_t *holes);
 
 // Enters VMX root operation. Runs once on every CPU, after vmm_init() and after
 // the CPU loaded its per-CPU area.

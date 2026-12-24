@@ -97,17 +97,17 @@ typedef struct {
     bool ok;
 } tree_report_t;
 
-static bool overlaps_hole(uint64_t start, uint64_t size, const ept_hole_t *holes, size_t hole_count) {
-    for (size_t i = 0; i < hole_count; i++) {
-        if (start < holes[i].base + holes[i].size && holes[i].base < start + size) {
+static bool overlaps_hole(uint64_t start, uint64_t size, const phys_holes_t *holes) {
+    for (uint32_t i = 0; i < holes->count; i++) {
+        if (start < holes->hole[i].base + holes->hole[i].size && holes->hole[i].base < start + size) {
             return true;
         }
     }
     return false;
 }
 
-static void check_leaf(uint64_t entry, int level, uint64_t start, uint64_t limit, const ept_hole_t *holes,
-                       size_t hole_count, tree_report_t *r) {
+static void check_leaf(uint64_t entry, int level, uint64_t start, uint64_t limit, const phys_holes_t *holes,
+                       tree_report_t *r) {
     uint64_t size = pt_page_size(level);
     const region_t *region = region_of(start);
     bool large = level != PT_LEVEL_PT;
@@ -116,7 +116,7 @@ static void check_leaf(uint64_t entry, int level, uint64_t start, uint64_t limit
     bool ok = (entry & PTE_ADDR_MASK) == start                  // identity, and nothing below a large page's address
               && (entry & ~PTE_ADDR_MASK) == want_bits          // R, W, X, the region's type, IPAT clear, PS if large
               && region && start + size <= region->end          // one type over the whole page
-              && start + size <= limit && !overlaps_hole(start, size, holes, hole_count);
+              && start + size <= limit && !overlaps_hole(start, size, holes);
     if (!ok) {
         fprintf(stderr, "bad leaf at %#llx: entry %#llx, level %d\n", (unsigned long long)start,
                 (unsigned long long)entry, level);
@@ -126,8 +126,8 @@ static void check_leaf(uint64_t entry, int level, uint64_t start, uint64_t limit
     r->mapped += size;
 }
 
-static void walk_table(const uint64_t *table, int level, uint64_t base, uint64_t limit, const ept_hole_t *holes,
-                       size_t hole_count, tree_report_t *r) {
+static void walk_table(const uint64_t *table, int level, uint64_t base, uint64_t limit, const phys_holes_t *holes,
+                       tree_report_t *r) {
     r->tables++;
     for (uint64_t i = 0; i < PT_ENTRIES; i++) {
         uint64_t entry = table[i];
@@ -137,7 +137,7 @@ static void walk_table(const uint64_t *table, int level, uint64_t base, uint64_t
         }
         uint64_t start = base + i * pt_page_size(level);
         if (level == PT_LEVEL_PT || (level != PT_LEVEL_PML4 && (entry & (1ull << 7)))) {
-            check_leaf(entry, level, start, limit, holes, hole_count, r);
+            check_leaf(entry, level, start, limit, holes, r);
             continue;
         }
         // R, W and X, so the leaf alone decides, and nothing else.
@@ -145,7 +145,7 @@ static void walk_table(const uint64_t *table, int level, uint64_t base, uint64_t
         const uint64_t *next = pool_virt(entry & PTE_ADDR_MASK);
         CHECK(next);
         if (next) {
-            walk_table(next, level + 1, start, limit, holes, hole_count, r);
+            walk_table(next, level + 1, start, limit, holes, r);
         }
     }
 }
@@ -153,13 +153,12 @@ static void walk_table(const uint64_t *table, int level, uint64_t base, uint64_t
 // Every leaf must map its own address, with one region's type and outside the
 // holes. Leaves never overlap, so when they add up to limit minus the holes,
 // every other address is mapped.
-static tree_report_t check_identity(const pagetable_t *ept, uint64_t limit, const ept_hole_t *holes,
-                                    size_t hole_count) {
+static tree_report_t check_identity(const pagetable_t *ept, uint64_t limit, const phys_holes_t *holes) {
     tree_report_t r = {.ok = true};
-    walk_table(ept->root, PT_LEVEL_PML4, 0, limit, holes, hole_count, &r);
+    walk_table(ept->root, PT_LEVEL_PML4, 0, limit, holes, &r);
     uint64_t hole_bytes = 0;
-    for (size_t i = 0; i < hole_count; i++) {
-        hole_bytes += holes[i].size;
+    for (uint32_t i = 0; i < holes->count; i++) {
+        hole_bytes += holes->hole[i].size;
     }
     CHECK(r.ok);
     CHECK_EQ(r.mapped, limit - hole_bytes);
@@ -199,19 +198,16 @@ static void check_unmapped(const pagetable_t *ept, uint64_t addr) {
 
 // One hole starts and ends one page past a 2 MiB boundary, and the other is a
 // whole aligned GiB.
-static const ept_hole_t DESKTOP_HOLES[] = {
-    {0x20001000, 64 * MiB},
-    {5 * GiB, GiB},
-};
-#define DESKTOP_HOLE_COUNT (sizeof(DESKTOP_HOLES) / sizeof(DESKTOP_HOLES[0]))
+static const phys_holes_t DESKTOP_HOLES = {2, {{0x20001000, 64 * MiB}, {5 * GiB, GiB}}};
+static const phys_holes_t NO_HOLES;
 
 static void test_identity_map(void) {
     mtrr_state_t mtrr = desktop_mtrrs();
     pagetable_t ept = new_ept(PAGE_SIZE_1G);
     uint64_t limit = 8 * GiB;
 
-    CHECK_EQ(ept_map_identity(&ept, &mtrr, limit, DESKTOP_HOLES, DESKTOP_HOLE_COUNT), KSTATUS_SUCCESS);
-    tree_report_t r = check_identity(&ept, limit, DESKTOP_HOLES, DESKTOP_HOLE_COUNT);
+    CHECK_EQ(ept_map_identity(&ept, &mtrr, limit, &DESKTOP_HOLES), KSTATUS_SUCCESS);
+    tree_report_t r = check_identity(&ept, limit, &DESKTOP_HOLES);
 
     // 1 GiB leaves wherever a GiB is one type and holds no hole edge: 2-3 GiB
     // WB, 3-4 GiB UC, 4-5, 6-7 and 7-8 GiB WB. The first two GiB are split.
@@ -259,8 +255,8 @@ static void test_identity_map_2m(void) {
     pagetable_t ept = new_ept(PAGE_SIZE_2M);
     uint64_t limit = 8 * GiB;
 
-    CHECK_EQ(ept_map_identity(&ept, &mtrr, limit, DESKTOP_HOLES, DESKTOP_HOLE_COUNT), KSTATUS_SUCCESS);
-    tree_report_t r = check_identity(&ept, limit, DESKTOP_HOLES, DESKTOP_HOLE_COUNT);
+    CHECK_EQ(ept_map_identity(&ept, &mtrr, limit, &DESKTOP_HOLES), KSTATUS_SUCCESS);
+    tree_report_t r = check_identity(&ept, limit, &DESKTOP_HOLES);
     CHECK_EQ(r.leaves[PT_LEVEL_PDPT], 0);
     CHECK_PAGE(&ept, 2 * GiB, PAGE_SIZE_2M, MTRR_TYPE_WB);
     CHECK_PAGE(&ept, 3 * GiB, PAGE_SIZE_2M, MTRR_TYPE_UC);
@@ -272,13 +268,13 @@ static void test_identity_map_46_bits(void) {
     mtrr_state_t mtrr = desktop_mtrrs();
     pagetable_t ept = new_ept(PAGE_SIZE_1G);
     uint64_t limit = 1ull << 46;
-    const ept_hole_t holes[] = {
-        {0x6A000000, 64 * MiB},     // the VMM pool, 2 MiB aligned
+    const phys_holes_t holes = {2, {
+        {0x6A000000, 64 * MiB},      // the VMM pool, 2 MiB aligned
         {0x6E001000, 3 * PAGE_SIZE}, // a few pages that are not
-    };
+    }};
 
-    CHECK_EQ(ept_map_identity(&ept, &mtrr, limit, holes, 2), KSTATUS_SUCCESS);
-    tree_report_t r = check_identity(&ept, limit, holes, 2);
+    CHECK_EQ(ept_map_identity(&ept, &mtrr, limit, &holes), KSTATUS_SUCCESS);
+    tree_report_t r = check_identity(&ept, limit, &holes);
 
     // PML4, 128 PDPTs, page directories for the first two GiBs, page tables
     // below 1 MiB and around the unaligned hole.
@@ -307,7 +303,7 @@ static void test_merges_runs(void) {
     memset(mtrr.fixed, MTRR_TYPE_WB, sizeof(mtrr.fixed));
     pagetable_t ept = new_ept(PAGE_SIZE_1G);
 
-    CHECK_EQ(ept_map_identity(&ept, &mtrr, 4 * GiB, nullptr, 0), KSTATUS_SUCCESS);
+    CHECK_EQ(ept_map_identity(&ept, &mtrr, 4 * GiB, &NO_HOLES), KSTATUS_SUCCESS);
     CHECK_PAGE(&ept, 0, GiB, MTRR_TYPE_WB);
     CHECK_PAGE(&ept, GiB, GiB, MTRR_TYPE_WB);
     CHECK_PAGE(&ept, 2 * GiB, GiB, MTRR_TYPE_UC);
@@ -320,11 +316,30 @@ static void test_mtrrs_disabled(void) {
     mtrr_state_t mtrr = {.phys_bits = 39};
     pagetable_t ept = new_ept(PAGE_SIZE_1G);
 
-    CHECK_EQ(ept_map_identity(&ept, &mtrr, 4 * GiB, nullptr, 0), KSTATUS_SUCCESS);
+    CHECK_EQ(ept_map_identity(&ept, &mtrr, 4 * GiB, &NO_HOLES), KSTATUS_SUCCESS);
     for (uint64_t gib = 0; gib < 4; gib++) {
         CHECK_PAGE(&ept, gib * GiB, GiB, MTRR_TYPE_UC);
     }
     CHECK_EQ(pool_used, 2);
+}
+
+// Two holes that touch leave nothing between them, and one across the limit ends
+// the map early.
+static void test_holes_at_the_edges(void) {
+    mtrr_state_t mtrr = desktop_mtrrs();
+    uint64_t limit = 8 * GiB;
+
+    pagetable_t ept = new_ept(PAGE_SIZE_1G);
+    const phys_holes_t adjacent = {2, {{GiB, 2 * MiB}, {GiB + 2 * MiB, PAGE_SIZE}}};
+    CHECK_EQ(ept_map_identity(&ept, &mtrr, limit, &adjacent), KSTATUS_SUCCESS);
+    check_identity(&ept, limit, &adjacent);
+
+    ept = new_ept(PAGE_SIZE_1G);
+    const phys_holes_t across = {1, {{limit - PAGE_SIZE, 2 * PAGE_SIZE}}};
+    CHECK_EQ(ept_map_identity(&ept, &mtrr, limit, &across), KSTATUS_SUCCESS);
+    CHECK_PAGE(&ept, limit - PAGE_SIZE - 1, PAGE_SIZE, MTRR_TYPE_WB);
+    check_unmapped(&ept, limit - PAGE_SIZE);
+    check_unmapped(&ept, limit);
 }
 
 static bool tree_empty(const pagetable_t *ept) {
@@ -342,36 +357,16 @@ static void test_refuses(void) {
     uint64_t limit = 8 * GiB;
     pagetable_t ept = new_ept(PAGE_SIZE_1G);
 
-    struct {
-        ept_hole_t holes[2];
-        size_t count;
-    } bad[] = {
-        {{{0x1800, PAGE_SIZE}}, 1},                       // unaligned base
-        {{{0x2000, PAGE_SIZE + 1}}, 1},                   // unaligned size
-        {{{0x2000, 0}}, 1},                               // empty
-        {{{limit, PAGE_SIZE}}, 1},                        // past limit
-        {{{limit - PAGE_SIZE, 2 * PAGE_SIZE}}, 1},        // across limit
-        {{{PAGE_SIZE, UINT64_MAX & ~PAGE_MASK}}, 1},      // wrapping
-        {{{GiB, 2 * MiB}, {GiB + MiB, 2 * MiB}}, 2},      // overlapping
-        {{{GiB + MiB, 2 * MiB}, {GiB, 2 * MiB}}, 2},      // overlapping, the other order
-        {{{GiB, 2 * MiB}, {GiB, 2 * MiB}}, 2},            // the same twice
-    };
-    for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
-        CHECK_EQ(ept_map_identity(&ept, &mtrr, limit, bad[i].holes, bad[i].count), KSTATUS_INVALID_ARGUMENT);
-    }
-    // Adjacent holes are fine; checked on a tree of its own below.
-    const ept_hole_t adjacent[] = {{GiB, 2 * MiB}, {GiB + 2 * MiB, PAGE_SIZE}};
-
     // Bad limits, a paging tree, missing arguments.
-    CHECK_EQ(ept_map_identity(&ept, &mtrr, 0, nullptr, 0), KSTATUS_INVALID_ARGUMENT);
-    CHECK_EQ(ept_map_identity(&ept, &mtrr, limit + 0x800, nullptr, 0), KSTATUS_INVALID_ARGUMENT);
-    CHECK_EQ(ept_map_identity(&ept, &mtrr, (1ull << 47) + PAGE_SIZE_1G, nullptr, 0), KSTATUS_INVALID_ARGUMENT);
+    CHECK_EQ(ept_map_identity(&ept, &mtrr, 0, &NO_HOLES), KSTATUS_INVALID_ARGUMENT);
+    CHECK_EQ(ept_map_identity(&ept, &mtrr, limit + 0x800, &NO_HOLES), KSTATUS_INVALID_ARGUMENT);
+    CHECK_EQ(ept_map_identity(&ept, &mtrr, (1ull << 47) + PAGE_SIZE_1G, &NO_HOLES), KSTATUS_INVALID_ARGUMENT);
     mtrr_state_t narrow = mtrr;
     narrow.phys_bits = 32;
-    CHECK_EQ(ept_map_identity(&ept, &narrow, 8 * GiB, nullptr, 0), KSTATUS_INVALID_ARGUMENT);
-    CHECK_EQ(ept_map_identity(&ept, &mtrr, limit, nullptr, 1), KSTATUS_INVALID_ARGUMENT);
-    CHECK_EQ(ept_map_identity(&ept, nullptr, limit, nullptr, 0), KSTATUS_INVALID_ARGUMENT);
-    CHECK_EQ(ept_map_identity(nullptr, &mtrr, limit, nullptr, 0), KSTATUS_INVALID_ARGUMENT);
+    CHECK_EQ(ept_map_identity(&ept, &narrow, 8 * GiB, &NO_HOLES), KSTATUS_INVALID_ARGUMENT);
+    CHECK_EQ(ept_map_identity(&ept, &mtrr, limit, nullptr), KSTATUS_INVALID_ARGUMENT);
+    CHECK_EQ(ept_map_identity(&ept, nullptr, limit, &NO_HOLES), KSTATUS_INVALID_ARGUMENT);
+    CHECK_EQ(ept_map_identity(nullptr, &mtrr, limit, &NO_HOLES), KSTATUS_INVALID_ARGUMENT);
 
     // Nothing was mapped and no table was taken.
     CHECK(tree_empty(&ept));
@@ -379,17 +374,13 @@ static void test_refuses(void) {
 
     pagetable_t paging;
     CHECK_EQ(pagetable_new(&paging, &pt_format_paging, pool_alloc, pool_virt, PAGE_SIZE_1G), KSTATUS_SUCCESS);
-    CHECK_EQ(ept_map_identity(&paging, &mtrr, limit, nullptr, 0), KSTATUS_INVALID_ARGUMENT);
+    CHECK_EQ(ept_map_identity(&paging, &mtrr, limit, &NO_HOLES), KSTATUS_INVALID_ARGUMENT);
     CHECK(tree_empty(&paging));
-
-    ept = new_ept(PAGE_SIZE_1G);
-    CHECK_EQ(ept_map_identity(&ept, &mtrr, limit, adjacent, 2), KSTATUS_SUCCESS);
-    check_identity(&ept, limit, adjacent, 2);
 
     // The top of the lower half is the largest limit.
     mtrr.phys_bits = 47;
     ept = new_ept(PAGE_SIZE_1G);
-    CHECK_EQ(ept_map_identity(&ept, &mtrr, 1ull << 47, nullptr, 0), KSTATUS_SUCCESS);
+    CHECK_EQ(ept_map_identity(&ept, &mtrr, 1ull << 47, &NO_HOLES), KSTATUS_SUCCESS);
     CHECK_PAGE(&ept, (1ull << 47) - 1, GiB, MTRR_TYPE_WB);
 }
 
@@ -406,6 +397,7 @@ int main(void) {
     test_identity_map_46_bits();
     test_merges_runs();
     test_mtrrs_disabled();
+    test_holes_at_the_edges();
     test_refuses();
     test_ept_pointer();
     return test_result();
