@@ -14,6 +14,14 @@
 // SDM Vol. 3A, "x2APIC Register Address Space"
 #define IA32_X2APIC_ICR 0x830u
 
+// SDM Vol. 4, "Architectural MSRs"
+#define IA32_S_CET                    0x6A2u // supervisor-mode control-flow enforcement
+#define IA32_S_CET_RESERVED_MASK      0x3C0ull // bits 9:6
+#define IA32_S_CET_SUPPRESS           (1ull << 10)
+#define IA32_S_CET_TRACKER            (1ull << 11)
+#define SSP_ALIGN_MASK                3ull // of the shadow-stack pointer
+#define IA32_INTERRUPT_SSP_TABLE_ADDR 0x6A8u
+
 #define IA32_FEATURE_CONTROL                   0x03Au
 #define IA32_FEATURE_CONTROL_LOCK              (1ull << 0)
 #define IA32_FEATURE_CONTROL_VMXON_IN_SMX      (1ull << 1)

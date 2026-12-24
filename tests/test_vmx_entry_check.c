@@ -178,25 +178,27 @@ static bool was_read(uint32_t field) {
 
 // ---- The states the VMM's VMCS setup produces ----
 
-#define PIN_WANT_0 (VMX_PIN_EXTERNAL_INTERRUPT_EXITING | VMX_PIN_NMI_EXITING | VMX_PIN_VIRTUAL_NMIS \
-                    | VMX_PIN_PREEMPTION_TIMER | VMX_PIN_POSTED_INTERRUPTS)
-#define PROC_WANT_1 (VMX_PROC_MSR_BITMAPS | VMX_PROC_SECONDARY_CONTROLS)
-#define PROC_WANT_0 (VMX_PROC_INTERRUPT_WINDOW_EXITING | VMX_PROC_TSC_OFFSETTING | VMX_PROC_HLT_EXITING          \
+#define PIN_WANT_1 (VMX_PIN_EXTERNAL_INTERRUPT_EXITING | VMX_PIN_NMI_EXITING | VMX_PIN_VIRTUAL_NMIS \
+                    | VMX_PIN_POSTED_INTERRUPTS)
+#define PIN_WANT_0 VMX_PIN_PREEMPTION_TIMER
+#define PROC_WANT_1 (VMX_PROC_MSR_BITMAPS | VMX_PROC_SECONDARY_CONTROLS | VMX_PROC_TSC_OFFSETTING | VMX_PROC_TPR_SHADOW)
+#define PROC_WANT_0 (VMX_PROC_INTERRUPT_WINDOW_EXITING | VMX_PROC_HLT_EXITING                                   \
                      | VMX_PROC_INVLPG_EXITING | VMX_PROC_MWAIT_EXITING | VMX_PROC_RDPMC_EXITING                \
                      | VMX_PROC_RDTSC_EXITING | VMX_PROC_CR3_LOAD_EXITING | VMX_PROC_CR3_STORE_EXITING          \
                      | VMX_PROC_TERTIARY_CONTROLS | VMX_PROC_CR8_LOAD_EXITING | VMX_PROC_CR8_STORE_EXITING     \
-                     | VMX_PROC_TPR_SHADOW | VMX_PROC_NMI_WINDOW_EXITING | VMX_PROC_MOV_DR_EXITING             \
+                     | VMX_PROC_NMI_WINDOW_EXITING | VMX_PROC_MOV_DR_EXITING                                   \
                      | VMX_PROC_UNCONDITIONAL_IO_EXITING | VMX_PROC_IO_BITMAPS | VMX_PROC_MONITOR_TRAP_FLAG    \
                      | VMX_PROC_MONITOR_EXITING | VMX_PROC_PAUSE_EXITING)
 #define PROC2_WANT_1 (VMX_PROC2_EPT | VMX_PROC2_VPID | VMX_PROC2_UNRESTRICTED_GUEST | VMX_PROC2_RDTSCP \
-                      | VMX_PROC2_INVPCID | VMX_PROC2_XSAVES | VMX_PROC2_USER_WAIT_PAUSE)
+                      | VMX_PROC2_INVPCID | VMX_PROC2_XSAVES | VMX_PROC2_USER_WAIT_PAUSE                \
+                      | VMX_PROC2_VIRTUALIZE_APIC_ACCESSES | VMX_PROC2_APIC_REGISTER_VIRT               \
+                      | VMX_PROC2_VIRTUAL_INTERRUPT_DELIVERY)
 #define EXIT_WANT_1 (VMX_EXIT_SAVE_DEBUG_CONTROLS | VMX_EXIT_HOST_ADDRESS_SPACE_SIZE | VMX_EXIT_SAVE_PAT \
-                     | VMX_EXIT_LOAD_PAT | VMX_EXIT_SAVE_EFER | VMX_EXIT_LOAD_EFER)
-#define EXIT_WANT_0 (VMX_EXIT_ACK_INTERRUPT_ON_EXIT | VMX_EXIT_SAVE_PREEMPTION_TIMER \
+                     | VMX_EXIT_LOAD_PAT | VMX_EXIT_SAVE_EFER | VMX_EXIT_LOAD_EFER | VMX_EXIT_ACK_INTERRUPT_ON_EXIT)
+#define EXIT_WANT_0 (VMX_EXIT_SAVE_PREEMPTION_TIMER \
                      | VMX_EXIT_LOAD_PERF_GLOBAL_CTRL | VMX_EXIT_LOAD_CET_STATE)
-#define ENTRY_WANT_1 (VMX_ENTRY_LOAD_DEBUG_CONTROLS | VMX_ENTRY_LOAD_PAT | VMX_ENTRY_LOAD_EFER)
-#define ENTRY_WANT_0 (VMX_ENTRY_TO_SMM | VMX_ENTRY_DEACTIVATE_DUAL_MONITOR | VMX_ENTRY_LOAD_PERF_GLOBAL_CTRL \
-                      | VMX_ENTRY_LOAD_CET_STATE)
+#define ENTRY_WANT_1 (VMX_ENTRY_LOAD_DEBUG_CONTROLS | VMX_ENTRY_LOAD_PAT | VMX_ENTRY_LOAD_EFER | VMX_ENTRY_LOAD_CET_STATE)
+#define ENTRY_WANT_0 (VMX_ENTRY_TO_SMM | VMX_ENTRY_DEACTIVATE_DUAL_MONITOR | VMX_ENTRY_LOAD_PERF_GLOBAL_CTRL)
 
 #define MSR_BITMAP_PHYS 0x0000000012345000ull
 #define EPT_PML4_PHYS   0x0000000023456000ull
@@ -213,7 +215,7 @@ static void write_controls(const vmx_caps_t *caps, bool ia32e_guest) {
     uint32_t entry_1 = ENTRY_WANT_1 | (ia32e_guest ? VMX_ENTRY_IA32E_MODE_GUEST : 0);
     uint32_t entry_0 = ENTRY_WANT_0 | (ia32e_guest ? 0 : VMX_ENTRY_IA32E_MODE_GUEST);
 
-    vmcs_write(VMCS_PIN_CONTROLS, control(caps->pinbased, 0, PIN_WANT_0));
+    vmcs_write(VMCS_PIN_CONTROLS, control(caps->pinbased, PIN_WANT_1, PIN_WANT_0));
     vmcs_write(VMCS_PROC_CONTROLS, control(caps->procbased, PROC_WANT_1, PROC_WANT_0));
     vmcs_write(VMCS_PROC_CONTROLS2, control(caps->procbased2, PROC2_WANT_1, 0));
     vmcs_write(VMCS_EXIT_CONTROLS, control(caps->exit, EXIT_WANT_1, EXIT_WANT_0));
@@ -231,6 +233,11 @@ static void write_controls(const vmx_caps_t *caps, bool ia32e_guest) {
     vmcs_write(VMCS_MSR_BITMAP, MSR_BITMAP_PHYS);
     vmcs_write(VMCS_EPT_POINTER, EPTP_WB_4LEVEL);
     vmcs_write(VMCS_VPID, 1);
+    vmcs_write(VMCS_VIRTUAL_APIC_ADDR, 0x0000000034567000);
+    vmcs_write(VMCS_APIC_ACCESS_ADDR, 0x0000000034568000);
+    vmcs_write(VMCS_TPR_THRESHOLD, 0);
+    vmcs_write(VMCS_POSTED_INTR_VECTOR, 0xF2);
+    vmcs_write(VMCS_POSTED_INTR_DESC, 0x0000000034569040);
     vmcs_write(VMCS_CR0_GUEST_HOST_MASK, CR0_NE);
     vmcs_write(VMCS_CR4_GUEST_HOST_MASK, CR4_VMXE | (~caps->cr4_fixed1 & 0xFFFFFFFFull));
 }
@@ -282,6 +289,9 @@ static void write_seg(const seg_fields_t *f, uint16_t sel, uint64_t base, uint32
 
 // What every guest state shares.
 static void write_guest_common(void) {
+    vmcs_write(VMCS_GUEST_S_CET, 0);
+    vmcs_write(VMCS_GUEST_SSP, 0);
+    vmcs_write(VMCS_GUEST_SSP_TABLE, 0);
     vmcs_write(VMCS_GUEST_DR7, 0x400);
     vmcs_write(VMCS_GUEST_DEBUGCTL, 0);
     vmcs_write(VMCS_GUEST_PAT, IA32_PAT_RESET_VALUE);
@@ -466,6 +476,7 @@ static void test_allowed_edges(void) {
     // the VPID are neither checked nor read.
     build(&target, GUEST_A);
     vmcs_clear_bits(VMCS_PROC_CONTROLS, VMX_PROC_SECONDARY_CONTROLS);
+    vmcs_clear_bits(VMCS_PIN_CONTROLS, VMX_PIN_POSTED_INTERRUPTS); // needs one of them
     vmcs_remove(VMCS_PROC_CONTROLS2);
     vmcs_remove(VMCS_EPT_POINTER);
     vmcs_remove(VMCS_VPID);
@@ -541,12 +552,9 @@ static void test_execution_controls(void) {
     vmcs_set_bits(VMCS_PROC_CONTROLS, 1u << 0);
     EXPECT_FAIL(&target, SEC_EXEC, VMCS_PROC_CONTROLS);
 
-    // Allowed controls this checker has no rules for.
+    // An allowed control this checker has no rules for.
     build(&target, GUEST_A);
-    vmcs_set_bits(VMCS_PIN_CONTROLS, VMX_PIN_POSTED_INTERRUPTS);
-    EXPECT_FAIL(&target, SEC_EXEC, VMCS_PIN_CONTROLS);
-    build(&target, GUEST_A);
-    vmcs_set_bits(VMCS_PROC_CONTROLS2, VMX_PROC2_VIRTUAL_INTERRUPT_DELIVERY);
+    vmcs_set_bits(VMCS_PROC_CONTROLS2, VMX_PROC2_PML);
     EXPECT_FAIL(&target, SEC_EXEC, VMCS_PROC_CONTROLS2);
 
     // Tertiary controls: read only once activated, then checked.
@@ -603,11 +611,78 @@ static void test_execution_controls(void) {
 
     // Virtual NMIs without NMI exiting; NMI-window exiting without virtual NMIs.
     build(&target, GUEST_A);
-    vmcs_set_bits(VMCS_PIN_CONTROLS, VMX_PIN_VIRTUAL_NMIS);
+    vmcs_clear_bits(VMCS_PIN_CONTROLS, VMX_PIN_NMI_EXITING);
     EXPECT_FAIL(&target, SEC_EXEC, VMCS_PIN_CONTROLS);
     build(&target, GUEST_A);
     vmcs_set_bits(VMCS_PROC_CONTROLS, VMX_PROC_NMI_WINDOW_EXITING);
+    EXPECT_PASS(&target);
+    vmcs_clear_bits(VMCS_PIN_CONTROLS, VMX_PIN_VIRTUAL_NMIS);
     EXPECT_FAIL(&target, SEC_EXEC, VMCS_PROC_CONTROLS);
+}
+
+static void test_apic_controls(void) {
+    static const struct {
+        uint32_t field;
+        uint64_t value;
+    } bad[] = {
+        {VMCS_VIRTUAL_APIC_ADDR, 0x34567800},  {VMCS_VIRTUAL_APIC_ADDR, 1ull << TARGET_PHYS_BITS},
+        {VMCS_APIC_ACCESS_ADDR, 0x34568010},   {VMCS_APIC_ACCESS_ADDR, 1ull << TARGET_PHYS_BITS},
+        {VMCS_POSTED_INTR_VECTOR, 0x1F2},      {VMCS_POSTED_INTR_DESC, 0x34569020},
+        {VMCS_POSTED_INTR_DESC, 1ull << TARGET_PHYS_BITS},
+    };
+    for (size_t i = 0; i < ARRAY_LEN(bad); i++) {
+        build(&target, GUEST_A);
+        vmcs_write(bad[i].field, bad[i].value);
+        EXPECT_FAIL(&target, SEC_EXEC, bad[i].field);
+    }
+
+    // Each control without the one it needs.
+    build(&target, GUEST_A);
+    vmcs_clear_bits(VMCS_PROC_CONTROLS, VMX_PROC_TPR_SHADOW);
+    EXPECT_FAIL(&target, SEC_EXEC, VMCS_PROC_CONTROLS2);
+    CHECK(!was_read(VMCS_VIRTUAL_APIC_ADDR));
+    build(&target, GUEST_A);
+    vmcs_set_bits(VMCS_PROC_CONTROLS2, VMX_PROC2_VIRTUALIZE_X2APIC);
+    EXPECT_FAIL(&target, SEC_EXEC, VMCS_PROC_CONTROLS2);
+    build(&target, GUEST_A);
+    vmcs_clear_bits(VMCS_PIN_CONTROLS, VMX_PIN_EXTERNAL_INTERRUPT_EXITING);
+    EXPECT_FAIL(&target, SEC_EXEC, VMCS_PIN_CONTROLS);
+    build(&target, GUEST_A);
+    vmcs_clear_bits(VMCS_PROC_CONTROLS2, VMX_PROC2_VIRTUAL_INTERRUPT_DELIVERY);
+    EXPECT_FAIL(&target, SEC_EXEC, VMCS_PIN_CONTROLS);
+    build(&target, GUEST_A);
+    vmcs_clear_bits(VMCS_EXIT_CONTROLS, VMX_EXIT_ACK_INTERRUPT_ON_EXIT);
+    EXPECT_FAIL(&target, SEC_EXEC, VMCS_EXIT_CONTROLS);
+
+    // Virtual-interrupt delivery ignores the TPR threshold.
+    build(&target, GUEST_A);
+    vmcs_write(VMCS_TPR_THRESHOLD, 0x10);
+    EXPECT_PASS(&target);
+    vmcs_clear_bits(VMCS_PIN_CONTROLS, VMX_PIN_POSTED_INTERRUPTS);
+    vmcs_clear_bits(VMCS_PROC_CONTROLS2, VMX_PROC2_VIRTUAL_INTERRUPT_DELIVERY);
+    EXPECT_FAIL(&target, SEC_EXEC, VMCS_TPR_THRESHOLD);
+}
+
+static void test_cet_state(void) {
+    build(&target, GUEST_A);
+    vmcs_write(VMCS_GUEST_S_CET, 0xFFFF800000000000 | IA32_S_CET_TRACKER | 1);
+    vmcs_write(VMCS_GUEST_SSP, 0xFFFF800012345670);
+    vmcs_write(VMCS_GUEST_SSP_TABLE, 0xFFFF800012340000);
+    EXPECT_PASS(&target);
+    vmcs_set_bits(VMCS_GUEST_S_CET, IA32_S_CET_SUPPRESS);
+    EXPECT_FAIL(&target, SEC_GUEST_CR, VMCS_GUEST_S_CET);
+    vmcs_write(VMCS_GUEST_S_CET, 1 << 6);
+    EXPECT_FAIL(&target, SEC_GUEST_CR, VMCS_GUEST_S_CET);
+    vmcs_write(VMCS_GUEST_S_CET, 0);
+    vmcs_write(VMCS_GUEST_SSP_TABLE, 0x0000800000000000);
+    EXPECT_FAIL(&target, SEC_GUEST_CR, VMCS_GUEST_SSP_TABLE);
+    vmcs_write(VMCS_GUEST_SSP_TABLE, 0);
+    vmcs_write(VMCS_GUEST_SSP, 0x1002);
+    EXPECT_FAIL(&target, SEC_GUEST_RIP, VMCS_GUEST_SSP);
+
+    vmcs_clear_bits(VMCS_ENTRY_CONTROLS, VMX_ENTRY_LOAD_CET_STATE);
+    EXPECT_PASS(&target);
+    CHECK(!was_read(VMCS_GUEST_SSP));
 }
 
 static void test_exit_and_entry_controls(void) {
@@ -923,6 +998,8 @@ int main(void) {
     test_allowed_edges();
     test_emulated_exceptions();
     test_execution_controls();
+    test_apic_controls();
+    test_cet_state();
     test_exit_and_entry_controls();
     test_host_state();
     test_guest_registers();

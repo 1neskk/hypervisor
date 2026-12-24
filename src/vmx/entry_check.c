@@ -24,7 +24,7 @@ static const char SEC_GUEST_PDPTE[]  = "Checks on Guest Page-Directory-Pointer-T
 // Controls this file has rules for, plus those that need none. Any other set
 // control is reported, because its rules go unchecked here.
 #define PIN_COVERED (VMX_PIN_DEFAULT1 | VMX_PIN_EXTERNAL_INTERRUPT_EXITING | VMX_PIN_NMI_EXITING \
-                     | VMX_PIN_VIRTUAL_NMIS | VMX_PIN_PREEMPTION_TIMER)
+                     | VMX_PIN_VIRTUAL_NMIS | VMX_PIN_PREEMPTION_TIMER | VMX_PIN_POSTED_INTERRUPTS)
 #define PROC_COVERED (VMX_PROC_DEFAULT1 | VMX_PROC_INTERRUPT_WINDOW_EXITING | VMX_PROC_TSC_OFFSETTING     \
                       | VMX_PROC_HLT_EXITING | VMX_PROC_INVLPG_EXITING | VMX_PROC_MWAIT_EXITING            \
                       | VMX_PROC_RDPMC_EXITING | VMX_PROC_RDTSC_EXITING | VMX_PROC_CR3_LOAD_EXITING        \
@@ -32,18 +32,20 @@ static const char SEC_GUEST_PDPTE[]  = "Checks on Guest Page-Directory-Pointer-T
                       | VMX_PROC_CR8_STORE_EXITING | VMX_PROC_NMI_WINDOW_EXITING | VMX_PROC_MOV_DR_EXITING \
                       | VMX_PROC_UNCONDITIONAL_IO_EXITING | VMX_PROC_IO_BITMAPS | VMX_PROC_MONITOR_TRAP_FLAG \
                       | VMX_PROC_MSR_BITMAPS | VMX_PROC_MONITOR_EXITING | VMX_PROC_PAUSE_EXITING           \
-                      | VMX_PROC_SECONDARY_CONTROLS)
+                      | VMX_PROC_SECONDARY_CONTROLS | VMX_PROC_TPR_SHADOW)
 #define PROC2_COVERED (VMX_PROC2_EPT | VMX_PROC2_DESCRIPTOR_TABLE_EXITING | VMX_PROC2_RDTSCP | VMX_PROC2_VPID \
                        | VMX_PROC2_WBINVD_EXITING | VMX_PROC2_UNRESTRICTED_GUEST | VMX_PROC2_PAUSE_LOOP_EXITING \
                        | VMX_PROC2_RDRAND_EXITING | VMX_PROC2_INVPCID | VMX_PROC2_XSAVES                      \
-                       | VMX_PROC2_MODE_BASED_EPT_EXECUTE | VMX_PROC2_USER_WAIT_PAUSE)
+                       | VMX_PROC2_MODE_BASED_EPT_EXECUTE | VMX_PROC2_USER_WAIT_PAUSE                          \
+                       | VMX_PROC2_VIRTUALIZE_APIC_ACCESSES | VMX_PROC2_VIRTUALIZE_X2APIC                    \
+                       | VMX_PROC2_APIC_REGISTER_VIRT | VMX_PROC2_VIRTUAL_INTERRUPT_DELIVERY)
 #define PROC3_COVERED 0ull
 #define EXIT_COVERED (VMX_EXIT_DEFAULT1 | VMX_EXIT_SAVE_DEBUG_CONTROLS | VMX_EXIT_HOST_ADDRESS_SPACE_SIZE \
                       | VMX_EXIT_ACK_INTERRUPT_ON_EXIT | VMX_EXIT_SAVE_PAT | VMX_EXIT_LOAD_PAT             \
                       | VMX_EXIT_SAVE_EFER | VMX_EXIT_LOAD_EFER | VMX_EXIT_SAVE_PREEMPTION_TIMER)
 #define ENTRY_COVERED (VMX_ENTRY_DEFAULT1 | VMX_ENTRY_LOAD_DEBUG_CONTROLS | VMX_ENTRY_IA32E_MODE_GUEST     \
                        | VMX_ENTRY_TO_SMM | VMX_ENTRY_DEACTIVATE_DUAL_MONITOR | VMX_ENTRY_LOAD_PAT         \
-                       | VMX_ENTRY_LOAD_EFER)
+                       | VMX_ENTRY_LOAD_EFER | VMX_ENTRY_LOAD_CET_STATE)
 
 // The hardware exceptions that push an error code.
 // SDM Vol. 3C, "VM-Entry Control Fields"
@@ -171,6 +173,56 @@ static bool check_eptp(walk_t *w) {
 }
 
 // SDM Vol. 3C, "VM-Execution Control Fields"
+static bool check_apic_controls(walk_t *w) {
+    if (w->proc & VMX_PROC_TPR_SHADOW) {
+        uint64_t addr = w->read(VMCS_VIRTUAL_APIC_ADDR);
+        if (!page_aligned_phys(w, addr)) {
+            return fail(w, SEC_EXEC, "with \"use TPR shadow\", the virtual-APIC address must be 4 KiB aligned and within the physical-address width",
+                        VMCS_VIRTUAL_APIC_ADDR, addr);
+        }
+        uint32_t threshold = read32(w, VMCS_TPR_THRESHOLD);
+        if (!(w->proc2 & VMX_PROC2_VIRTUAL_INTERRUPT_DELIVERY) && (threshold & VMX_TPR_THRESHOLD_RESERVED_MASK)) {
+            return fail(w, SEC_EXEC, "with \"use TPR shadow\" and no \"virtual-interrupt delivery\", TPR threshold bits 31:4 must be 0",
+                        VMCS_TPR_THRESHOLD, threshold);
+        }
+    } else if (w->proc2 & (VMX_PROC2_VIRTUALIZE_X2APIC | VMX_PROC2_APIC_REGISTER_VIRT
+                           | VMX_PROC2_VIRTUAL_INTERRUPT_DELIVERY)) {
+        return fail(w, SEC_EXEC, "\"virtualize x2APIC mode\", \"APIC-register virtualization\" and \"virtual-interrupt delivery\" need \"use TPR shadow\"",
+                    VMCS_PROC_CONTROLS2, w->proc2);
+    }
+    if (w->proc2 & VMX_PROC2_VIRTUALIZE_APIC_ACCESSES) {
+        if (w->proc2 & VMX_PROC2_VIRTUALIZE_X2APIC) {
+            return fail(w, SEC_EXEC, "\"virtualize x2APIC mode\" and \"virtualize APIC accesses\" exclude each other",
+                        VMCS_PROC_CONTROLS2, w->proc2);
+        }
+        uint64_t addr = w->read(VMCS_APIC_ACCESS_ADDR);
+        if (!page_aligned_phys(w, addr)) {
+            return fail(w, SEC_EXEC, "with \"virtualize APIC accesses\", the APIC-access address must be 4 KiB aligned and within the physical-address width",
+                        VMCS_APIC_ACCESS_ADDR, addr);
+        }
+    }
+    if ((w->proc2 & VMX_PROC2_VIRTUAL_INTERRUPT_DELIVERY) && !(w->pin & VMX_PIN_EXTERNAL_INTERRUPT_EXITING)) {
+        return fail(w, SEC_EXEC, "\"virtual-interrupt delivery\" needs \"external-interrupt exiting\"", VMCS_PIN_CONTROLS, w->pin);
+    }
+    if (!(w->pin & VMX_PIN_POSTED_INTERRUPTS)) {
+        return false;
+    }
+    if (!(w->proc2 & VMX_PROC2_VIRTUAL_INTERRUPT_DELIVERY)) {
+        return fail(w, SEC_EXEC, "\"process posted interrupts\" needs \"virtual-interrupt delivery\"", VMCS_PIN_CONTROLS, w->pin);
+    }
+    uint64_t vector = w->read(VMCS_POSTED_INTR_VECTOR);
+    if (vector > UINT8_MAX) {
+        return fail(w, SEC_EXEC, "the posted-interrupt notification vector must be at most 255", VMCS_POSTED_INTR_VECTOR, vector);
+    }
+    uint64_t descriptor = w->read(VMCS_POSTED_INTR_DESC);
+    if ((descriptor & VMX_POSTED_INTR_DESC_ALIGN_MASK) || !fits_phys(w, descriptor)) {
+        return fail(w, SEC_EXEC, "the posted-interrupt descriptor must be 64-byte aligned and within the physical-address width",
+                    VMCS_POSTED_INTR_DESC, descriptor);
+    }
+    return false;
+}
+
+// SDM Vol. 3C, "VM-Execution Control Fields"
 static bool check_execution_controls(walk_t *w) {
     const vmx_caps_t *caps = w->caps;
 
@@ -228,6 +280,9 @@ static bool check_execution_controls(walk_t *w) {
     if ((w->proc & VMX_PROC_NMI_WINDOW_EXITING) && !(w->pin & VMX_PIN_VIRTUAL_NMIS)) {
         return fail(w, SEC_EXEC, "\"NMI-window exiting\" needs \"virtual NMIs\"", VMCS_PROC_CONTROLS, w->proc);
     }
+    if (check_apic_controls(w)) {
+        return true;
+    }
     if (w->proc2 & VMX_PROC2_VPID) {
         uint64_t vpid = w->read(VMCS_VPID);
         if (vpid == 0) {
@@ -273,6 +328,10 @@ static bool check_exit_controls(walk_t *w) {
     }
     if ((w->exit & VMX_EXIT_SAVE_PREEMPTION_TIMER) && !(w->pin & VMX_PIN_PREEMPTION_TIMER)) {
         return fail(w, SEC_EXIT, "\"save VMX-preemption timer value\" needs \"activate VMX-preemption timer\"",
+                    VMCS_EXIT_CONTROLS, w->exit);
+    }
+    if ((w->pin & VMX_PIN_POSTED_INTERRUPTS) && !(w->exit & VMX_EXIT_ACK_INTERRUPT_ON_EXIT)) {
+        return fail(w, SEC_EXEC, "\"process posted interrupts\" needs \"acknowledge interrupt on exit\"",
                     VMCS_EXIT_CONTROLS, w->exit);
     }
     return check_msr_area(w, SEC_EXIT, VMCS_EXIT_MSR_STORE_COUNT, VMCS_EXIT_MSR_STORE_ADDR)
@@ -539,6 +598,19 @@ static bool check_guest_registers(walk_t *w) {
         if ((cr0 & CR0_PG) && lma != ((efer & IA32_EFER_LME) != 0)) {
             return fail(w, SEC_GUEST_CR, "with \"load IA32_EFER\" and guest CR0.PG, guest EFER.LMA must equal EFER.LME",
                         VMCS_GUEST_EFER, efer);
+        }
+    }
+    if (w->entry & VMX_ENTRY_LOAD_CET_STATE) {
+        uint64_t s_cet = w->read(VMCS_GUEST_S_CET);
+        if ((s_cet & IA32_S_CET_RESERVED_MASK) || !canonical(s_cet)
+            || (s_cet & (IA32_S_CET_SUPPRESS | IA32_S_CET_TRACKER)) == (IA32_S_CET_SUPPRESS | IA32_S_CET_TRACKER)) {
+            return fail(w, SEC_GUEST_CR, "with \"load CET state\", guest IA32_S_CET must be canonical, leave bits 9:6 0 and not set both SUPPRESS and TRACKER",
+                        VMCS_GUEST_S_CET, s_cet);
+        }
+        uint64_t table = w->read(VMCS_GUEST_SSP_TABLE);
+        if (!canonical(table)) {
+            return fail(w, SEC_GUEST_CR, "with \"load CET state\", guest IA32_INTERRUPT_SSP_TABLE_ADDR must be canonical",
+                        VMCS_GUEST_SSP_TABLE, table);
         }
     }
     return false;
@@ -850,6 +922,13 @@ static bool check_guest_rip_rflags(walk_t *w) {
     uint32_t info = read32(w, VMCS_ENTRY_INTR_INFO);
     if (event_valid(info) && event_type(info) == VMX_INTR_TYPE_EXTERNAL && !(rflags & RFLAGS_IF)) {
         return fail(w, SEC_GUEST_RIP, "injecting an external interrupt needs guest RFLAGS.IF", VMCS_GUEST_RFLAGS, rflags);
+    }
+    if (w->entry & VMX_ENTRY_LOAD_CET_STATE) {
+        uint64_t ssp = w->read(VMCS_GUEST_SSP);
+        if ((ssp & SSP_ALIGN_MASK) || !high_bits_identical(ssp)) {
+            return fail(w, SEC_GUEST_RIP, "with \"load CET state\", guest SSP bits 1:0 must be 0 and bits 63:48 all equal",
+                        VMCS_GUEST_SSP, ssp);
+        }
     }
     return false;
 }

@@ -93,6 +93,7 @@
 // SDM Vol. 3D, "16-Bit Control Fields", "16-Bit Guest-State Fields" and "16-Bit
 // Host-State Fields"
 #define VMCS_VPID             0x00000000u
+#define VMCS_POSTED_INTR_VECTOR 0x00000002u
 #define VMCS_GUEST_ES_SEL     0x00000800u
 #define VMCS_GUEST_CS_SEL     0x00000802u
 #define VMCS_GUEST_SS_SEL     0x00000804u
@@ -120,6 +121,7 @@
 #define VMCS_TSC_OFFSET           0x00002010u
 #define VMCS_VIRTUAL_APIC_ADDR    0x00002012u
 #define VMCS_APIC_ACCESS_ADDR     0x00002014u
+#define VMCS_POSTED_INTR_DESC     0x00002016u
 #define VMCS_EPT_POINTER          0x0000201Au
 #define VMCS_XSS_EXITING_BITMAP   0x0000202Cu
 #define VMCS_PROC_CONTROLS3       0x00002034u
@@ -218,6 +220,9 @@
 #define VMCS_GUEST_PENDING_DBG    0x00006822u
 #define VMCS_GUEST_SYSENTER_ESP   0x00006824u
 #define VMCS_GUEST_SYSENTER_EIP   0x00006826u
+#define VMCS_GUEST_S_CET          0x00006828u
+#define VMCS_GUEST_SSP            0x0000682Au
+#define VMCS_GUEST_SSP_TABLE      0x0000682Cu // IA32_INTERRUPT_SSP_TABLE_ADDR
 #define VMCS_HOST_CR0             0x00006C00u
 #define VMCS_HOST_CR3             0x00006C02u
 #define VMCS_HOST_CR4             0x00006C04u
@@ -447,6 +452,10 @@
 #define VMX_MSR_BITMAP_READ_HIGH   0x400u // MSRs 0xC0000000-0xC0001FFF
 #define VMX_MSR_BITMAP_WRITE_LOW   0x800u
 #define VMX_MSR_BITMAP_WRITE_HIGH  0xC00u
+
+// SDM Vol. 3C, "TPR Threshold" and "Posted-Interrupt Processing"
+#define VMX_TPR_THRESHOLD_RESERVED_MASK 0xFFFFFFF0u
+#define VMX_POSTED_INTR_DESC_ALIGN_MASK 0x3Full
 
 // MSR-load and MSR-store areas. SDM Vol. 3C, "VM-Exit Control Fields"
 #define VMX_MSR_ENTRY_SIZE       16ull
