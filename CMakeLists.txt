@@ -89,6 +89,7 @@ add_executable(kernel
   src/guest/interrupt.c
   src/guest/ioapic.c
   src/guest/irq.c
+  src/guest/linux_boot.c
   src/guest/mmio.c
   src/guest/ports.c
   src/guest/trap.c
