@@ -465,6 +465,8 @@
 // One 4 KiB page in four quarters. A 1 bit makes RDMSR or WRMSR of that MSR
 // exit, and MSRs outside both ranges always exit.
 // SDM Vol. 3C, "MSR-Bitmap Address"
+#define VMX_MSR_BITMAP_RANGE       0x2000u // MSRs in each of the two ranges
+#define VMX_MSR_BITMAP_HIGH_FIRST  0xC0000000u
 #define VMX_MSR_BITMAP_READ_LOW    0x000u // MSRs 0x00000000-0x00001FFF
 #define VMX_MSR_BITMAP_READ_HIGH   0x400u // MSRs 0xC0000000-0xC0001FFF
 #define VMX_MSR_BITMAP_WRITE_LOW   0x800u

@@ -4,6 +4,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include "arch/percpu.h"
+#include "guest/state.h"
 #include "mm/pagetable.h"
 #include "status.h"
 #include "vmx/exit.h"
@@ -35,6 +36,7 @@ typedef struct {
     // Added to the host's TSC, on top of what each vCPU set for itself. Changes only
     // while a world switch holds every processor.
     uint64_t    tsc_offset;
+    uint64_t    frozen_tsc; // the guest's own TSC, where it stopped
 } guest_t;
 
 // A posted-interrupt descriptor. Any processor sets a vector's bit, then `on`, and
@@ -58,6 +60,7 @@ typedef struct vcpu {
     guest_t      *guest;
     percpu_t     *cpu;
     bool          boot;     // the guest's boot processor
+    bool          launched; // VMRESUME works, because VMLAUNCH has run
     bool          parked;   // between INIT and SIPI, when it executes nothing
     uint32_t      ept_generation; // the guest's at the last flush. Use __atomic
     uint64_t      vmcs_phys;
@@ -76,6 +79,8 @@ typedef struct vcpu {
 
     uint64_t      tsc_adjust; // what the guest reads from IA32_TSC_ADJUST
     uint64_t      tsc_offset; // what the guest's own writes to its TSC add up to
+
+    vcpu_state_t  state; // while the other guest runs
 } vcpu_t;
 
 // Allocates a vCPU for that processor. Its virtual APIC is all zeros.

@@ -10,7 +10,9 @@
 #include "arch/percpu.h"
 #include "arch/tsc.h"
 #include "console.h"
+#include "guest/guest1.h"
 #include "guest/interrupt.h"
+#include "guest/switch.h"
 #include "guest/vcpu.h"
 #include "kernel.h"
 #include "mem.h"
@@ -897,6 +899,9 @@ static kstatus_t take_over_apic(vcpu_t *vcpu) {
         return KSTATUS_NOT_SUPPORTED;
     }
     vapic_adopt(vcpu->apic);
+    if (vcpu->cpu->vcpus[GUEST_1]) {
+        vapic_set(vcpu->cpu->vcpus[GUEST_1]->apic, APIC_VERSION, vapic_get(vcpu->apic, APIC_VERSION));
+    }
     vcpu->timer.lvt = vapic_get(vcpu->apic, APIC_LVT_TIMER);
     if ((vcpu->timer.lvt & APIC_LVT_TIMER_MODE_MASK) == APIC_LVT_TIMER_TSC_DEADLINE) {
         deadline = rdmsr(IA32_TSC_DEADLINE);
@@ -922,6 +927,14 @@ kstatus_t vmm_cpu_launch(const boot_caller_state_t *caller) {
     percpu_t *cpu = this_cpu();
     vcpu_t *vcpu;
     kstatus_t status = vcpu_new(&guest0, cpu, &vcpu);
+    // Guest 1's first, so that guest 0's VMCS stays the current one.
+    if (kstatus_succeeded(status) && guest1_exists()) {
+        state_init_cpu();
+        status = vmm_vcpu_prepare(cpu->vcpus[GUEST_1]);
+        if (kstatus_succeeded(status)) {
+            status = state_new(&vcpu->state);
+        }
+    }
     if (kstatus_succeeded(status)) {
         status = vmm_vcpu_prepare(vcpu);
     }
@@ -966,8 +979,9 @@ kstatus_t vmm_cpu_launch(const boot_caller_state_t *caller) {
     // The first entry skips vmx_exit_handler(), which does this for all others. A
     // kick makes the guest exit at once if anything came in too late.
     interrupt_prepare_entry(vcpu);
+    vcpu->launched = true;
     __atomic_store_n(&cpu->in_guest, true, __ATOMIC_SEQ_CST);
-    if (interrupt_waiting(vcpu)) {
+    if (interrupt_waiting(vcpu) || switch_pending()) {
         apic_send_ipi(cpu->apic_id, HOST_VECTOR_KICK);
     }
     status = vmx_vmlaunch();

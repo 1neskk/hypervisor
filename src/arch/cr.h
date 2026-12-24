@@ -166,6 +166,22 @@ static inline void xsetbv(uint32_t xcr, uint64_t value) {
     __asm__ volatile("xsetbv" : : "c"(xcr), "a"((uint32_t)value), "d"((uint32_t)(value >> 32)) : "memory", "cc");
 }
 
+static inline uint64_t xgetbv(uint32_t xcr) {
+    uint32_t low, high;
+    __asm__ volatile("xgetbv" : "=a"(low), "=d"(high) : "c"(xcr));
+    return (uint64_t)high << 32 | low;
+}
+
+// The area is 64-byte aligned, with room for every component in the mask, which XCR0
+// has to have on. SDM Vol. 2D, "XSAVE—Save Processor Extended States"
+static inline void xsave(void *area, uint64_t mask) {
+    __asm__ volatile("xsave64 (%0)" : : "r"(area), "a"((uint32_t)mask), "d"((uint32_t)(mask >> 32)) : "memory", "cc");
+}
+
+static inline void xrstor(const void *area, uint64_t mask) {
+    __asm__ volatile("xrstor64 (%0)" : : "r"(area), "a"((uint32_t)mask), "d"((uint32_t)(mask >> 32)) : "memory", "cc");
+}
+
 // SDM Vol. 2D, "WBINVD—Write Back and Invalidate Cache"
 static inline void wbinvd(void) {
     __asm__ volatile("wbinvd" : : : "memory", "cc");

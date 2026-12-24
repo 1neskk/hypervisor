@@ -143,5 +143,9 @@ kstatus_t pci_filter_init(guest_t *guest0) {
     };
     adopter = guest0;
     pci_for_each(adopt);
-    return mmio_add(guest0, &ecam_region);
+    return pci_filter_add(guest0);
+}
+
+kstatus_t pci_filter_add(guest_t *guest) {
+    return mmio_add(guest, &ecam_region);
 }

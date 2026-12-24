@@ -7,6 +7,7 @@
 #include "arch/exception.h"
 #include "arch/mmu.h"
 #include "arch/percpu.h"
+#include "guest/guest1.h"
 #include "guest/hpet.h"
 #include "guest/ioapic.h"
 #include "guest/irq.h"
@@ -180,7 +181,11 @@ kstatus_t kernel_init(boot_info_t *boot_info, uint64_t rsp, uint64_t cr3) {
         return status;
     }
 
-    return init_interrupts(vmm_guest0(), acpi_platform());
+    status = init_interrupts(vmm_guest0(), acpi_platform());
+    if (kstatus_succeeded(status)) {
+        guest1_init(boot_info);
+    }
+    return status;
 }
 
 // The IDT's IST gates need the per-CPU TSS, so percpu comes first. The IDT comes

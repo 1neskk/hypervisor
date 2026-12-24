@@ -12,6 +12,9 @@
 // its ACPI PM timer.
 kstatus_t ports_init(guest_t *guest0, const fadt_info_t *fadt);
 
+// Makes every port of the guest exit.
+kstatus_t ports_trap_all(guest_t *guest);
+
 // An I/O-instruction exit. false for a string instruction, which the VMM doesn't do.
 bool ports_exit(guest_t *guest, guest_regs_t *regs, uint64_t qualification);
 

@@ -121,8 +121,13 @@ static inline void wrmsr(uint32_t msr, uint64_t value) {
 // For values the VMM doesn't choose: returns false if the CPU raises #GP.
 bool wrmsr_checked(uint32_t msr, uint64_t value);
 
+// Returns false if the CPU raises #GP.
+bool rdmsr_checked(uint32_t msr, uint64_t *value_out);
+
 // The WRMSR inside it, and where exception_dispatch() resumes when it faults.
 extern const uint8_t wrmsr_checked_insn[];
 extern const uint8_t wrmsr_checked_fault[];
+extern const uint8_t rdmsr_checked_insn[];
+extern const uint8_t rdmsr_checked_fault[];
 
 #endif // ARCH_MSR_H

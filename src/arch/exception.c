@@ -120,9 +120,13 @@ void exception_dispatch(exception_frame_t *frame) {
         return;
     }
 
-    // wrmsr_checked() expects this one and reports it to its caller.
+    // The checked MSR accesses expect these and report them to their callers.
     if (vector == VECTOR_GP && frame->rip == (uint64_t)wrmsr_checked_insn) {
         frame->rip = (uint64_t)wrmsr_checked_fault;
+        return;
+    }
+    if (vector == VECTOR_GP && frame->rip == (uint64_t)rdmsr_checked_insn) {
+        frame->rip = (uint64_t)rdmsr_checked_fault;
         return;
     }
 

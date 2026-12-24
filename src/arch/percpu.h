@@ -42,6 +42,9 @@ typedef struct percpu {
     // needed to reach a CPU while it is up. See interrupt_kick().
     bool in_guest;
 
+    // Bit n is set if this processor has the n-th MSR of guest/state.c's list.
+    uint32_t switched_msrs;
+
     // An NMI waits for guest 0. The NMI handler writes it, so use __atomic.
     bool nmi_pending;
 

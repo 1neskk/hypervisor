@@ -29,12 +29,13 @@ vmx_exit_entry:
 
     mov     rdi, rsp            ; arg 1: guest_regs_t *
     call    vmx_exit_handler
+    test    al, al              ; ZF = 1: never launched. Nothing below changes flags
 
     pop     rax
     pop     rcx
     pop     rdx
     pop     rbx
-    add     rsp, 8              ; the RSP slot
+    lea     rsp, [rsp + 8]      ; the RSP slot
     pop     rbp
     pop     rsi
     pop     rdi
@@ -47,9 +48,14 @@ vmx_exit_entry:
     pop     r14
     pop     r15
 
+    jz      .launch
     vmresume
+    jmp     .failed
+.launch:
+    vmlaunch
 
-    ; Only a failed VMRESUME gets here: CF = 1 is VMfailInvalid, ZF = 1
+.failed:
+    ; Only a failed VM entry gets here: CF = 1 is VMfailInvalid, ZF = 1
     ; VMfailValid. RSP is back at HOST_RSP, so the call is aligned.
     setc    dil
     setz    sil

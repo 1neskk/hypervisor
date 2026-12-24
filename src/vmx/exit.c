@@ -10,10 +10,14 @@
 #include "arch/tsc.h"
 #include "boot_info.h"
 #include "console.h"
+#include "guest/guest1.h"
+#include "guest/guest1_policy.h"
+#include "guest/hypercall.h"
 #include "guest/interrupt.h"
 #include "guest/ioapic.h"
 #include "guest/mmio.h"
 #include "guest/ports.h"
+#include "guest/switch.h"
 #include "guest/trap.h"
 #include "guest/vcpu.h"
 #include "mm/hhdm.h"
@@ -98,6 +102,15 @@ static void report_guest(void) {
     kv("[vmx] activity     ", vmcs_read(VMCS_GUEST_ACTIVITY));
 }
 
+// Ends the guest. Guest 0's end is the whole machine's.
+static void end_guest(const char *what) {
+    if (this_vcpu()->guest->id != GUEST_1) {
+        panic(what);
+    }
+    console_unlock();
+    guest1_stop(what);
+}
+
 // For what only a bug in the VMM or a broken guest causes.
 static void fatal_exit(const char *what, uint32_t reason) {
     console_lock();
@@ -108,7 +121,7 @@ static void fatal_exit(const char *what, uint32_t reason) {
     kv("[vmx] exit reason  ", reason);
     kv("[vmx] qualification", vmcs_read(VMCS_EXIT_QUALIFICATION));
     report_guest();
-    panic("[vmx] unhandled VM exit");
+    end_guest("unhandled VM exit");
 }
 
 // The CPU's answers as guest_cpuid() changes them, except the VMM's own leaves,
@@ -130,6 +143,9 @@ static void exit_cpuid(guest_regs_t *regs) {
         out = (cpuid_regs_t){0};
     } else {
         out = guest_cpuid(leaf, subleaf, vmcs_read(VMCS_GUEST_CR4), cpuid(leaf, subleaf));
+        if (this_vcpu()->guest->id == GUEST_1) {
+            out = guest1_cpuid(leaf, subleaf, out, clock_rates()->tsc_hz);
+        }
     }
 
     // A 32-bit result written to a 64-bit register clears its upper half.
@@ -248,7 +264,7 @@ static void exit_rdmsr(guest_regs_t *regs) {
         value = vapic_timer_deadline(&vcpu->timer);
     } else if (msr == IA32_TSC_ADJUST && has_tsc_adjust()) {
         value = vcpu->tsc_adjust;
-    } else {
+    } else if (vcpu->guest->id != GUEST_1 || !guest1_rdmsr(msr, rdmsr_checked, &value)) {
         inject_gp();
         return;
     }
@@ -268,7 +284,8 @@ static void exit_wrmsr(guest_regs_t *regs) {
         vcpu_move_tsc(vcpu, value - vcpu_tsc(vcpu));
     } else if (msr == IA32_TSC_ADJUST && has_tsc_adjust()) {
         vcpu_move_tsc(vcpu, value - vcpu->tsc_adjust);
-    } else if (msr != IA32_APIC_BASE || value != apic_base(vcpu)) {
+    } else if (!(msr == IA32_APIC_BASE && value == apic_base(vcpu))
+               && !(vcpu->guest->id == GUEST_1 && guest1_wrmsr(msr, value))) {
         inject_gp();
         return;
     }
@@ -281,6 +298,14 @@ static void exit_invd(guest_regs_t *regs) {
     (void)regs;
     wbinvd();
     skip_instruction();
+}
+
+static void exit_vmcall(guest_regs_t *regs) {
+    if (hypercall(this_vcpu(), regs)) {
+        skip_instruction();
+    } else {
+        inject_ud();
+    }
 }
 
 // GETSEC, VMFUNC and the VMX instructions are undefined opcodes to a guest whose
@@ -296,6 +321,10 @@ static void exit_undefined(guest_regs_t *regs) {
 static void take_events(vcpu_t *vcpu, guest_regs_t *regs) {
     vcpu_events_taken_t taken = events_take(&vcpu->events);
     if (taken.init) {
+        if (vcpu->boot && vcpu->guest->id == GUEST_1) {
+            guest1_stop("INIT on the boot processor");
+            return;
+        }
         if (vcpu->boot) {
             console_lock();
             put_this_cpu();
@@ -304,7 +333,9 @@ static void take_events(vcpu_t *vcpu, guest_regs_t *regs) {
             platform_reset();
         }
         vcpu_init(vcpu, regs);
-        interrupt_set_local_sources(vcpu);
+        if (vcpu->guest->id == GUEST_0) {
+            interrupt_set_local_sources(vcpu);
+        }
     }
     if (taken.sipi && vcpu->parked) {
         vcpu_start(vcpu, taken.vector);
@@ -325,8 +356,13 @@ static void exit_triple_fault(guest_regs_t *regs) {
     (void)regs;
     console_lock();
     put_this_cpu();
-    puts("the guest triple-faulted: resetting the machine.\n");
+    puts("the guest triple-faulted.\n");
     report_guest();
+    if (this_vcpu()->guest->id == GUEST_1) {
+        end_guest("triple fault");
+        return;
+    }
+    puts("[vmx] resetting the machine.\n");
     console_release();
     platform_reset();
 }
@@ -365,7 +401,7 @@ static void fatal_ept(void) {
     }
     kv("[vmx] qualification", qualification);
     report_guest();
-    panic("[vmx] EPT exit");
+    end_guest("EPT exit");
 }
 
 static void exit_ept_misconfig(guest_regs_t *regs) {
@@ -509,6 +545,7 @@ static void exit_preemption_timer(guest_regs_t *regs) {
     (void)regs;
     vtd_report_faults();
     vmm_restart_fault_poll();
+    switch_check_limit();
 }
 
 static exit_handler_fn *const exit_handlers[VMX_EXIT_REASON_COUNT] = {
@@ -520,7 +557,7 @@ static exit_handler_fn *const exit_handlers[VMX_EXIT_REASON_COUNT] = {
     [VMX_EXIT_CPUID]          = exit_cpuid,
     [VMX_EXIT_GETSEC]         = exit_undefined,
     [VMX_EXIT_INVD]           = exit_invd,
-    [VMX_EXIT_VMCALL]         = exit_undefined,
+    [VMX_EXIT_VMCALL]         = exit_vmcall,
     [VMX_EXIT_VMCLEAR]        = exit_undefined,
     [VMX_EXIT_VMLAUNCH]       = exit_undefined,
     [VMX_EXIT_VMPTRLD]        = exit_undefined,
@@ -572,6 +609,9 @@ static void reinject_event(void) {
 static void prepare_entry(guest_regs_t *regs) {
     percpu_t *cpu = this_cpu();
     for (;;) {
+        if (switch_pending()) {
+            switch_join(regs);
+        }
         vcpu_t *vcpu = cpu->current;
         if (events_pending(&vcpu->events)) {
             take_events(vcpu, regs);
@@ -583,14 +623,14 @@ static void prepare_entry(guest_regs_t *regs) {
         trap_flush_if_stale(vcpu);
         interrupt_prepare_entry(vcpu);
         __atomic_store_n(&cpu->in_guest, true, __ATOMIC_SEQ_CST);
-        if (!interrupt_waiting(vcpu) && !trap_is_stale(vcpu)) {
+        if (!interrupt_waiting(vcpu) && !trap_is_stale(vcpu) && !switch_pending()) {
             return;
         }
         __atomic_store_n(&cpu->in_guest, false, __ATOMIC_SEQ_CST);
     }
 }
 
-void vmx_exit_handler(guest_regs_t *regs) {
+bool vmx_exit_handler(guest_regs_t *regs) {
     percpu_t *cpu = this_cpu();
     __atomic_store_n(&cpu->in_guest, false, __ATOMIC_SEQ_CST);
 
@@ -606,7 +646,7 @@ void vmx_exit_handler(guest_regs_t *regs) {
         kv("[vmx] qualification", vmcs_read(VMCS_EXIT_QUALIFICATION));
         vmm_report_entry_failure();
         report_guest();
-        panic("[vmx] VM entry failed");
+        end_guest("VM entry failed");
     } else if (!handler) {
         fatal_exit("VM exit the VMM does not handle", reason);
     } else {
@@ -614,6 +654,10 @@ void vmx_exit_handler(guest_regs_t *regs) {
         handler(regs);
     }
     prepare_entry(regs);
+
+    bool launched = cpu->current->launched;
+    cpu->current->launched = true;
+    return launched;
 }
 
 void vmx_resume_failed(bool fail_invalid, bool fail_valid) {
@@ -621,7 +665,7 @@ void vmx_resume_failed(bool fail_invalid, bool fail_valid) {
     puts("[vmx] ERROR: ");
     put_this_cpu();
     puts("VM entry failed.\n");
-    if (kstatus_failed(vmx_check("VMRESUME", fail_invalid, fail_valid)) && fail_valid) {
+    if (kstatus_failed(vmx_check("VMLAUNCH or VMRESUME", fail_invalid, fail_valid)) && fail_valid) {
         vmm_report_entry_failure();
     }
     report_guest();

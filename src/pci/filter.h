@@ -14,6 +14,10 @@
 // takes over guest 0's messages.
 kstatus_t pci_filter_init(guest_t *guest0);
 
+// Gives another guest the config window, after pci_filter_init(). It finds only the
+// functions it owns.
+kstatus_t pci_filter_add(guest_t *guest);
+
 // at is the requester ID << 12 | offset, as in the ECAM window. size is 1, 2, 4 or 8.
 uint64_t pci_guest_read(guest_t *guest, uint64_t at, uint32_t size);
 void pci_guest_write(guest_t *guest, uint64_t at, uint32_t size, uint64_t value);

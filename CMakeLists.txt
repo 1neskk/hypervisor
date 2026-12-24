@@ -85,15 +85,20 @@ add_executable(kernel
   src/X64/global_descriptor_table.asm
   src/X64/long_mode.asm
   src/arch/mtrr.c
+  src/guest/guest1.c
   src/guest/guest1_policy.c
   src/guest/hpet.c
+  src/guest/hypercall.c
   src/guest/interrupt.c
   src/guest/ioapic.c
   src/guest/irq.c
   src/guest/linux_boot.c
   src/guest/mmio.c
   src/guest/ports.c
+  src/guest/state.c
+  src/guest/switch.c
   src/guest/trap.c
+  src/guest/uart.c
   src/guest/vcpu.c
   src/vmx/caps.c
   src/vmx/emulate.c

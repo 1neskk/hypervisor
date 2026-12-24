@@ -3,6 +3,7 @@
 #include "arch/clock.h"
 #include "arch/io.h"
 #include "arch/tsc.h"
+#include "guest/guest1.h"
 #include "lib/muldiv.h"
 #include "mem.h"
 #include "mm/hhdm.h"
@@ -33,6 +34,14 @@ static void trap_ports(const guest_t *guest, uint32_t first, uint32_t count) {
     for (uint32_t port = first; port < first + count; port++) {
         bitmap[port / 8] |= 1u << (port % 8);
     }
+}
+
+kstatus_t ports_trap_all(guest_t *guest) {
+    kstatus_t status = pmm_alloc(IO_BITMAP_PAGES, PAGE_SIZE, &guest->io_bitmap_phys);
+    if (kstatus_succeeded(status)) {
+        memset(phys_to_virt(guest->io_bitmap_phys), 0xFF, IO_BITMAP_PAGES * PAGE_SIZE);
+    }
+    return status;
 }
 
 kstatus_t ports_init(guest_t *guest0, const fadt_info_t *fadt) {
@@ -76,6 +85,9 @@ static uint32_t port_read(guest_t *guest, uint16_t port, uint32_t size) {
     if (port == PORT_PCI_ADDRESS && size == 4) {
         return __atomic_load_n(&guest->pci_address, __ATOMIC_RELAXED);
     }
+    if (guest->id == GUEST_1) {
+        return guest1_port_read(port, size);
+    }
     if (pm_timer.port && (uint32_t)(port - pm_timer.port) < 4) {
         return read_pm_timer(guest) >> (8 * (port - pm_timer.port)) & mask;
     }
@@ -90,6 +102,8 @@ static void port_write(guest_t *guest, uint16_t port, uint32_t size, uint32_t va
         }
     } else if (port == PORT_PCI_ADDRESS && size == 4) {
         __atomic_store_n(&guest->pci_address, value, __ATOMIC_RELAXED);
+    } else if (guest->id == GUEST_1) {
+        guest1_port_write(port, size, value);
     }
 }
 

@@ -30,10 +30,11 @@ void skip_bytes(uint64_t length);
 // VMCS_HOST_RIP, where every VM exit starts. In exit_entry.asm.
 void vmx_exit_entry(void);
 
-// Runs on this CPU's host stack, with interrupts off.
-void vmx_exit_handler(guest_regs_t *regs);
+// Runs on this CPU's host stack, with interrupts off. Returns whether the VMCS to
+// enter has been launched, so that VMRESUME works.
+bool vmx_exit_handler(guest_regs_t *regs);
 
-// Reports a failed VMRESUME, from the flags it left, and halts.
+// Reports a failed VM entry, from the flags it left, and halts.
 [[noreturn]] void vmx_resume_failed(bool fail_invalid, bool fail_valid);
 
 #endif // VMX_EXIT_H
