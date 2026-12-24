@@ -77,7 +77,8 @@ Next:
 
 - Intel VT-x with EPT, unrestricted guest and VPID. AMD-V is not supported.
 - Intel VT-d with interrupt remapping, for device passthrough.
-- UEFI firmware with VT-x and VT-d enabled, and CSM disabled so GPUs initialize via GOP.
+- UEFI firmware with VT-x and VT-d enabled, CSM disabled so GPUs initialize via GOP, and
+  Intel VMD disabled so each NVMe drive has its own PCI address.
 - One GPU per guest that needs a display. The target machine keeps the iGPU enabled in
   firmware and boots Windows on the dGPU.
 
