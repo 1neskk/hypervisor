@@ -56,6 +56,7 @@ add_host_test(test_acpi_mcfg test_acpi_mcfg.c ${KERNEL_SRC}/acpi/mcfg.c ${KERNEL
 add_host_test(test_acpi_fadt test_acpi_fadt.c ${KERNEL_SRC}/acpi/fadt.c ${KERNEL_SRC}/acpi/tables.c)
 add_host_test(test_acpi_dmar test_acpi_dmar.c ${KERNEL_SRC}/acpi/dmar.c ${KERNEL_SRC}/acpi/tables.c)
 add_host_test(test_vtd_remap test_vtd_remap.c ${KERNEL_SRC}/vtd/remap.c ${KERNEL_SRC}/mm/holes.c ${KERNEL_SRC}/mm/pagetable.c)
+add_host_test(test_acpi_build test_acpi_build.c ${KERNEL_SRC}/acpi/build.c ${KERNEL_SRC}/acpi/fadt.c ${KERNEL_SRC}/acpi/madt.c ${KERNEL_SRC}/acpi/mcfg.c ${KERNEL_SRC}/acpi/tables.c)
 add_host_test(test_guest_irq test_guest_irq.c ${KERNEL_SRC}/guest/irq.c ${KERNEL_SRC}/vmx/vapic.c)
 add_host_test(test_guest_ioapic test_guest_ioapic.c ${KERNEL_SRC}/guest/ioapic.c)
 add_host_test(test_pci_msi test_pci_msi.c ${KERNEL_SRC}/pci/msi.c)

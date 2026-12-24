@@ -98,6 +98,9 @@ _Static_assert(offsetof(acpi_fadt_t, sleep_status_reg)           == 256, "acpi_f
 _Static_assert(offsetof(acpi_fadt_t, hypervisor_vendor_identity) == 268, "acpi_fadt_t hypervisor_vendor_identity offset");
 
 // ACPI 6.5, "Fixed ACPI Description Table Fixed Feature Flags".
+#define FADT_FLAG_WBINVD                    (1u << 0)
+#define FADT_FLAG_PWR_BUTTON                (1u << 4)  // no fixed-hardware power button
+#define FADT_FLAG_SLP_BUTTON                (1u << 5)  // nor sleep button
 #define FADT_FLAG_TMR_VAL_EXT               (1u << 8)  // the PM timer counts 32 bits, not 24
 #define FADT_FLAG_RESET_REG_SUP             (1u << 10) // reset_reg and reset_value reset the system
 #define FADT_FLAG_HW_REDUCED_ACPI           (1u << 20) // no fixed ACPI hardware: sleep through sleep_control_reg

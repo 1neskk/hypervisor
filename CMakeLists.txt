@@ -60,6 +60,7 @@ add_executable(kernel
   src/panic.c
   src/log/hvlog.c
   src/acpi/acpi.c
+  src/acpi/build.c
   src/acpi/dmar.c
   src/acpi/fadt.c
   src/acpi/madt.c
