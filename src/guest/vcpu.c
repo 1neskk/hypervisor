@@ -96,6 +96,7 @@ void vcpu_init(vcpu_t *vcpu, guest_regs_t *regs) {
     vcpu->requests_changed = true;
     vcpu->nmi_pending = false;
     vcpu->extint_pending = false;
+    vcpu->extint_held = false;
     vmcs_write(VMCS_GUEST_INTR_STATUS, 0);
     vmcs_write(VMCS_ENTRY_INTR_INFO, 0);
     vmcs_write(VMCS_GUEST_INTERRUPTIBILITY, 0);

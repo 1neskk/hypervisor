@@ -487,7 +487,7 @@ static const mmio_region_t apic_region = {
 
 static void exit_io(guest_regs_t *regs) {
     uint64_t qualification = vmcs_read(VMCS_EXIT_QUALIFICATION);
-    if (ports_exit(this_vcpu()->guest, regs, qualification)) {
+    if (ports_exit(this_vcpu(), regs, qualification)) {
         skip_instruction();
     } else {
         deny_access("string I/O to a trapped port", qualification >> VMX_IO_QUAL_PORT_SHIFT,

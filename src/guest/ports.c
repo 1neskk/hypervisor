@@ -2,9 +2,11 @@
 #include "acpi/tables.h"
 #include "arch/clock.h"
 #include "arch/io.h"
+#include "arch/pic.h"
 #include "arch/tsc.h"
 #include "console.h"
 #include "guest/guest1.h"
+#include "guest/interrupt.h"
 #include "guest/uart.h"
 #include "lib/muldiv.h"
 #include "lib/spinlock.h"
@@ -69,6 +71,8 @@ kstatus_t ports_init(guest_t *guest0, const fadt_info_t *fadt) {
     trap_ports(guest0, PORT_PCI_ADDRESS, 1);
     trap_ports(guest0, PORT_PCI_DATA, 4);
     trap_ports(guest0, COM1 + UART_THR, 1);
+    trap_ports(guest0, PIC_MASTER_COMMAND, 1);
+    trap_ports(guest0, PIC_SLAVE_COMMAND, 1);
     if (fadt->pm_tmr.address && fadt->pm_tmr.space_id == ACPI_GAS_SPACE_SYSTEM_IO) {
         pm_timer.port = (uint16_t)fadt->pm_tmr.address;
         pm_timer.mask = fadt->flags & FADT_FLAG_TMR_VAL_EXT ? UINT32_MAX : 0xFFFFFF;
@@ -121,6 +125,18 @@ static void write_com1(uint16_t port, uint32_t size, uint32_t value) {
     port_out(port, size, value);
 }
 
+static bool touches_pic(uint16_t port, uint32_t size) {
+    return touches(port, size, PIC_MASTER_COMMAND) || touches(port, size, PIC_SLAVE_COMMAND);
+}
+
+// The 8259s stay guest 0's too. The VMM only has to know when they start over.
+static void write_pic(vcpu_t *vcpu, uint16_t port, uint32_t size, uint32_t value) {
+    if ((port == PIC_MASTER_COMMAND || port == PIC_SLAVE_COMMAND) && (value & PIC_ICW1)) {
+        interrupt_hold_pic(vcpu, port);
+    }
+    port_out(port, size, value);
+}
+
 static uint32_t port_read(guest_t *guest, uint16_t port, uint32_t size) {
     uint32_t mask = UINT32_MAX >> (32 - 8 * size);
     uint64_t at;
@@ -133,7 +149,7 @@ static uint32_t port_read(guest_t *guest, uint16_t port, uint32_t size) {
     if (guest->id == GUEST_1) {
         return guest1_port_read(port, size);
     }
-    if (touches(port, size, COM1)) {
+    if (touches(port, size, COM1) || touches_pic(port, size)) {
         return port_in(port, size);
     }
     if (pm_timer.port && (uint32_t)(port - pm_timer.port) < 4) {
@@ -142,7 +158,8 @@ static uint32_t port_read(guest_t *guest, uint16_t port, uint32_t size) {
     return mask;
 }
 
-static void port_write(guest_t *guest, uint16_t port, uint32_t size, uint32_t value) {
+static void port_write(vcpu_t *vcpu, uint16_t port, uint32_t size, uint32_t value) {
+    guest_t *guest = vcpu->guest;
     uint64_t at;
     if (port >= PORT_PCI_DATA && port < PORT_PCI_DATA + 4) {
         if (pci_target(guest, port, size, &at)) {
@@ -154,10 +171,12 @@ static void port_write(guest_t *guest, uint16_t port, uint32_t size, uint32_t va
         guest1_port_write(port, size, value);
     } else if (touches(port, size, COM1)) {
         write_com1(port, size, value);
+    } else if (touches_pic(port, size)) {
+        write_pic(vcpu, port, size, value);
     }
 }
 
-bool ports_exit(guest_t *guest, guest_regs_t *regs, uint64_t qualification) {
+bool ports_exit(vcpu_t *vcpu, guest_regs_t *regs, uint64_t qualification) {
     if (qualification & VMX_IO_QUAL_STRING) {
         return false;
     }
@@ -166,10 +185,10 @@ bool ports_exit(guest_t *guest, guest_regs_t *regs, uint64_t qualification) {
     uint64_t rax = regs->gpr[GPR_RAX];
     uint64_t mask = UINT64_MAX >> (64 - 8 * size);
     if (!(qualification & VMX_IO_QUAL_IN)) {
-        port_write(guest, port, size, (uint32_t)(rax & mask));
+        port_write(vcpu, port, size, (uint32_t)(rax & mask));
         return true;
     }
-    uint32_t value = port_read(guest, port, size);
+    uint32_t value = port_read(vcpu->guest, port, size);
     // IN to EAX clears the upper half of RAX. The narrower ones leave the rest alone.
     regs->gpr[GPR_RAX] = size == 4 ? value : (rax & ~mask) | value;
     return true;

@@ -75,6 +75,7 @@ typedef struct vcpu {
     bool          timer_changed;    // the physical timer has to be armed again
     bool          nmi_pending;
     bool          extint_pending;
+    bool          extint_held;   // LINT0 stays masked until the guest can take an interrupt
     uint8_t       extint_vector; // from the 8259, which bypasses the virtual APIC
 
     uint64_t      tsc_adjust; // what the guest reads from IA32_TSC_ADJUST

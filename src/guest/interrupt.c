@@ -4,6 +4,7 @@
 #include "arch/cr.h"
 #include "arch/idt.h"
 #include "arch/msr.h"
+#include "arch/pic.h"
 #include "console.h"
 #include "guest/ioapic.h"
 #include "guest/irq.h"
@@ -33,7 +34,8 @@ static void set_local_source(const vcpu_t *vcpu, uint32_t i) {
         return;
     }
     // While one interrupt of the 8259 waits, the next has to wait in the 8259.
-    uint32_t mask = reg == APIC_LVT_LINT0 && vcpu->extint_pending ? APIC_LVT_MASKED : 0;
+    bool closed = reg == APIC_LVT_LINT0 && (vcpu->extint_pending || vcpu->extint_held);
+    uint32_t mask = closed ? APIC_LVT_MASKED : 0;
     apic_set_local_source(reg, vapic_get(vcpu->apic, reg) | mask, local_sources[i].host_vector);
 }
 
@@ -93,6 +95,44 @@ static void device_interrupt(uint8_t vector) {
     if (cpu->vcpus[route.guest]) {
         interrupt_request(cpu->vcpus[route.guest], route.vector, route.level);
     }
+}
+
+// Shows which IRQs wait in the 8259, masked or not, before ICW1 unmasks them all.
+static void report_pic(const vcpu_t *vcpu, uint16_t command_port) {
+    outb(command_port, PIC_OCW3_READ_IRR);
+    uint8_t irr = inb(command_port);
+    console_lock();
+    puts("[interrupt] processor ");
+    putdec(vcpu->cpu->index);
+    puts(": guest 0 initializes the 8259 at port 0x");
+    puthex_byte((uint8_t)command_port);
+    puts(", IRR 0x");
+    puthex_byte(irr);
+    puts(", ELCR 0x");
+    puthex_byte(inb(command_port == PIC_MASTER_COMMAND ? PIC_MASTER_ELCR : PIC_SLAVE_ELCR));
+    puts(", LINT0 ");
+    puthex(vapic_get(vcpu->apic, APIC_LVT_LINT0));
+    if (vcpu->extint_pending) {
+        puts(", took back vector 0x");
+        puthex_byte(vcpu->extint_vector);
+    }
+    puts("\n");
+    console_unlock();
+}
+
+// ICW1 unmasks every IRQ, and until ICW2 the 8259 may answer with an exception's vector.
+// A bare CPU with interrupts off doesn't ask, but an exit acknowledges the interrupt.
+// SDM Vol. 3C, "VM-Exit Controls"
+void interrupt_hold_pic(vcpu_t *vcpu, uint16_t command_port) {
+    report_pic(vcpu, command_port);
+    if (vcpu->extint_pending) {
+        // The guest hasn't seen it, so it won't end it.
+        outb(PIC_SLAVE_COMMAND, PIC_OCW2_EOI);
+        outb(PIC_MASTER_COMMAND, PIC_OCW2_EOI);
+        vcpu->extint_pending = false;
+    }
+    vcpu->extint_held = true;
+    set_local_source_at(vcpu, APIC_LVT_LINT0);
 }
 
 void interrupt_exit(void) {
@@ -286,10 +326,14 @@ static void inject_waiting(vcpu_t *vcpu) {
         vcpu->nmi_pending = false;
         busy = true;
     }
-    if (vcpu->extint_pending && !busy && !shadow && (vmcs_read(VMCS_GUEST_RFLAGS) & RFLAGS_IF)) {
-        vmcs_write(VMCS_ENTRY_INTR_INFO,
-                   vcpu->extint_vector | VMX_INTR_TYPE_EXTERNAL << VMX_INTR_INFO_TYPE_SHIFT | VMX_INTR_INFO_VALID);
-        vcpu->extint_pending = false;
+    bool closed = vcpu->extint_pending || vcpu->extint_held;
+    if (closed && !busy && !shadow && (vmcs_read(VMCS_GUEST_RFLAGS) & RFLAGS_IF)) {
+        if (vcpu->extint_pending) {
+            vmcs_write(VMCS_ENTRY_INTR_INFO, vcpu->extint_vector
+                                                 | VMX_INTR_TYPE_EXTERNAL << VMX_INTR_INFO_TYPE_SHIFT
+                                                 | VMX_INTR_INFO_VALID);
+        }
+        vcpu->extint_pending = vcpu->extint_held = false;
         set_local_source_at(vcpu, APIC_LVT_LINT0);
     }
 }
@@ -315,11 +359,11 @@ void interrupt_prepare_entry(vcpu_t *vcpu) {
     if (vcpu->guest->id == GUEST_0 && __atomic_exchange_n(&cpu->nmi_pending, false, __ATOMIC_RELAXED)) {
         vcpu->nmi_pending = !vcpu->parked;
     }
-    if (vcpu->nmi_pending || vcpu->extint_pending) {
+    if (vcpu->nmi_pending || vcpu->extint_pending || vcpu->extint_held) {
         inject_waiting(vcpu);
     }
     vcpu_set_proc_control(vcpu, VMX_PROC_NMI_WINDOW_EXITING, vcpu->nmi_pending);
-    vcpu_set_proc_control(vcpu, VMX_PROC_INTERRUPT_WINDOW_EXITING, vcpu->extint_pending);
+    vcpu_set_proc_control(vcpu, VMX_PROC_INTERRUPT_WINDOW_EXITING, vcpu->extint_pending || vcpu->extint_held);
 }
 
 bool interrupt_waiting(const vcpu_t *vcpu) {

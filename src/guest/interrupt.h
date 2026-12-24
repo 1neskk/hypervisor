@@ -33,6 +33,10 @@ void interrupt_prepare_entry(vcpu_t *vcpu);
 // Whether something came in for the running vCPU since interrupt_prepare_entry().
 bool interrupt_waiting(const vcpu_t *vcpu);
 
+// Guest 0 is about to initialize the 8259 at that port. Keeps its interrupts away until
+// the guest can take one.
+void interrupt_hold_pic(vcpu_t *vcpu, uint16_t command_port);
+
 // Gives guest 0's settings for this processor's local sources, such as LINT0 and
 // the performance counters, to the hardware.
 void interrupt_set_local_sources(const vcpu_t *vcpu);
