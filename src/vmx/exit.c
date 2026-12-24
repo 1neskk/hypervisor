@@ -412,10 +412,15 @@ static void exit_triple_fault(guest_regs_t *regs) {
     platform_reset();
 }
 
-// The guest touched VMM memory (invariant 6) or an address past the EPT's limit.
-// A misconfiguration is an EPT builder bug.
-static void exit_ept(guest_regs_t *regs) {
-    (void)regs;
+static void put_access(uint64_t qualification) {
+    puts(qualification & VMX_EPT_QUAL_READ ? " read" : "");
+    puts(qualification & VMX_EPT_QUAL_WRITE ? " write" : "");
+    puts(qualification & VMX_EPT_QUAL_FETCH ? " fetch" : "");
+}
+
+// For a misconfiguration, which is an EPT builder bug, and for a violation in the
+// middle of delivering an event, which an injected #GP would lose.
+[[noreturn]] static void fatal_ept(void) {
     uint32_t reason = (uint32_t)vmcs_read(VMCS_EXIT_REASON) & VMX_EXIT_REASON_BASIC_MASK;
     uint64_t qualification = vmcs_read(VMCS_EXIT_QUALIFICATION);
     console_lock();
@@ -427,9 +432,7 @@ static void exit_ept(guest_regs_t *regs) {
     puts("\n");
     if (reason == VMX_EXIT_EPT_VIOLATION) {
         puts("[vmx] access:");
-        puts(qualification & VMX_EPT_QUAL_READ ? " read" : "");
-        puts(qualification & VMX_EPT_QUAL_WRITE ? " write" : "");
-        puts(qualification & VMX_EPT_QUAL_FETCH ? " fetch" : "");
+        put_access(qualification);
         puts(", EPT allows:");
         puts(qualification & VMX_EPT_QUAL_READABLE ? " read" : "");
         puts(qualification & VMX_EPT_QUAL_WRITABLE ? " write" : "");
@@ -439,10 +442,39 @@ static void exit_ept(guest_regs_t *regs) {
         if (qualification & VMX_EPT_QUAL_LINEAR_VALID) {
             kv("[vmx] guest linear ", vmcs_read(VMCS_GUEST_LINEAR_ADDR));
         }
+        kv("[vmx] while delivering event", vmcs_read(VMCS_IDT_VECTORING_INFO));
     }
     kv("[vmx] qualification", qualification);
     report_guest();
     panic("[vmx] EPT exit");
+}
+
+static void exit_ept_misconfig(guest_regs_t *regs) {
+    (void)regs;
+    fatal_ept();
+}
+
+// Guest 0 touched memory it may not (invariant 6), or an address past the EPT's
+// limit.
+static void exit_ept_violation(guest_regs_t *regs) {
+    (void)regs;
+    uint64_t qualification = vmcs_read(VMCS_EXIT_QUALIFICATION);
+    uint64_t phys = vmcs_read(VMCS_GUEST_PHYS_ADDR);
+    if (vmcs_read(VMCS_IDT_VECTORING_INFO) & VMX_INTR_INFO_VALID) {
+        fatal_ept();
+    }
+
+    console_lock();
+    put_this_cpu();
+    puts("EPT violation, denied with #GP:");
+    put_access(qualification);
+    puts(" at guest-physical ");
+    puthex(phys);
+    puts(", RIP ");
+    puthex(vmcs_read(VMCS_GUEST_RIP));
+    puts("\n");
+    console_unlock();
+    inject_gp();
 }
 
 static exit_handler_fn *const exit_handlers[VMX_EXIT_REASON_COUNT] = {
@@ -465,8 +497,8 @@ static exit_handler_fn *const exit_handlers[VMX_EXIT_REASON_COUNT] = {
     [VMX_EXIT_CR_ACCESS]      = exit_cr_access,
     [VMX_EXIT_RDMSR]          = exit_rdmsr,
     [VMX_EXIT_WRMSR]          = exit_wrmsr,
-    [VMX_EXIT_EPT_VIOLATION]  = exit_ept,
-    [VMX_EXIT_EPT_MISCONFIG]  = exit_ept,
+    [VMX_EXIT_EPT_VIOLATION]  = exit_ept_violation,
+    [VMX_EXIT_EPT_MISCONFIG]  = exit_ept_misconfig,
     [VMX_EXIT_INVEPT]         = exit_undefined,
     [VMX_EXIT_INVVPID]        = exit_undefined,
     [VMX_EXIT_XSETBV]         = exit_xsetbv,
