@@ -21,24 +21,26 @@ design, with the goals, non-goals, invariants, risks and milestone plan.
 
 ## Status
 
-The project is early-stage and **not yet usable as a hypervisor**. It runs one guest and
-has no world switch or device passthrough yet. The kernel boots from the UEFI loader,
-programs the UART, loads the boot CPU's own GDT, TSS and IST stacks, and installs the
-IDT. It brings up the frame allocator, page tables and heap over the loader-reserved
-memory pool. It reads the ACPI MADT, FADT, MCFG and DMAR, prepares a per-CPU area for
-every processor, and reports the CPU's VMX capabilities over serial. The loader keeps
-boot services running and enters the kernel on every processor through MP Services. Each
-processor runs VMXON and resumes the loader as guest 0 under an identity EPT that leaves
-out the VMM's memory. VT-d DMA remapping keeps every device out of that memory too,
-except that one debug card may read the log ring. The VMM denies and logs any other
-access the guest or a device tries there. It traps the IPIs an OS sends and emulates
-INIT and SIPI, so the OS starts its processors the usual way. The loader then returns to
-the firmware's boot manager, which boots the next boot option as guest 0.
+The project is early-stage and **not yet usable as a dual-OS machine**. It runs two guests
+and switches between them, but guest 1 has no disk, display or network until M6.
+
+The UEFI loader keeps boot services running and enters the kernel on every processor
+through MP Services. Each processor runs VMXON and resumes the loader as guest 0 under an
+identity EPT that leaves out the VMM's memory. The loader then returns to the firmware's
+boot manager, which boots the next boot option as guest 0. VT-d DMA remapping keeps every
+device out of the VMM's memory, except that one debug card may read the log ring. The VMM
+denies and logs any other access that a guest or a device tries there. Every device
+interrupt goes through VT-d interrupt remapping, and each guest has a virtual local APIC.
+
+If the loader finds an `hv.cfg`, it also reserves RAM for guest 1 and loads a Linux kernel
+and initramfs. The VMM boots that Linux on the first switch, with its own ACPI tables. All
+processors then change guests together, and the clock of the frozen guest stands still.
 
 M1 to M4 have run on the target machine as well as in QEMU. Arch boots through GRUB with
 all 20 CPUs, in QEMU and on the target. Windows boots on the target, and has run a game
-under M3 for a few hours. VT-d interrupt remapping is part of M5. The milestone plan and
-each milestone's exit test are under Roadmap in the architecture doc.
+under M3 for a few hours. Under M5, both have run on the target as guest 0, and each has
+switched to Linux and back once. The milestone plan and each milestone's exit test are
+under Roadmap in the architecture doc.
 
 Done:
 
@@ -63,14 +65,17 @@ Done:
       VMM, and Windows boots under it and runs a game
 - [x] VT-d DMA remapping on every unit, a hidden DMAR, and logged denials of CPU and
       device access to the VMM's memory, in M4
-- [x] Host unit tests for the allocator, page tables, heap, HHDM, IDT, log ring, VMX
-      decoder, VM-entry checker, processor start-up, CPUID and CR0 emulation, MTRRs,
-      EPT builder, XCR0 rules and ACPI parsers, with all four ACPI parsers also checked
-      against the target's real tables
+- [x] World switch between two guests on every processor at once, a directly booted Linux
+      as guest 1, virtual APICs, VT-d interrupt remapping and a PCI filter, in M5, tested
+      in QEMU
+- [x] Host unit tests for the hardware-independent code, with all four ACPI parsers also
+      checked against the target's real tables
 
 Next:
 
-- [ ] World switch, VT-d interrupt remapping and dGPU handoff, in M5 to M7
+- [ ] M5's exit test on the target: 1,000 switches, each under 1 ms on all 20 CPUs. In QEMU
+      only the runs with 4 CPUs kept every switch under 1 ms
+- [ ] Devices for guest 1, in M6, and the dGPU handoff, in M7
 - [ ] An optional GOP framebuffer console
 
 ## Requirements
@@ -118,6 +123,32 @@ toolchain and defaults to `GCC`. The result is `build/loader/hvboot.efi`.
 The loader reads `\kernel.elf` from the volume it started from. An ESP that holds the
 loader as `\EFI\BOOT\BOOTX64.EFI` and the kernel as `\kernel.elf` therefore boots into
 the kernel.
+
+### Guest 1
+
+Put a Linux kernel, its initramfs and this `hv.cfg` next to `kernel.elf` to define guest 1:
+
+```
+linux.ram_low = 512M
+linux.ram_high = 4G
+linux.kernel = /vmlinuz-linux-lts
+linux.initramfs = /initramfs-linux-lts.img
+linux.cmdline = console=ttyS0,115200 tsc=reliable
+```
+
+Without the file, or with a mistake in it, the machine boots with guest 0 alone. That
+includes a `linux.ram_low` that leaves guest 0's boot loader too little memory. The keys
+are described under The `hv.cfg` file in the architecture doc. Guest 1's console goes to
+the VMM's log.
+
+`hvctl` works in both guests and needs no driver and no privilege. Build it with
+`gcc -O2 -o hvctl tools/hvctl.c`.
+
+```
+hvctl info              # which guest this is, and whether there is a guest 1
+hvctl switch 30         # run guest 1, and come back after 30 seconds
+hvctl stats             # how many switches ran, and how long they took
+```
 
 ## Running in QEMU
 
@@ -198,8 +229,15 @@ The `asan` kernel preset links a small in-kernel sanitizer runtime, in
   reader running over a reset to get that log.
   `--prev` includes the previous run's tail.
   `--nmi` makes a hung kernel print its exception report, with RIP and the registers,
-  into the ring before it halts. Once the boot processor runs guest 0, the NMI goes to
-  the guest instead, since NMIs don't exit.
+  into the ring before it halts. That only works until the kernel turns on interrupt
+  remapping, because VT-d then blocks the card's NMI.
+- **Guest 0 hangs while it boots.** Until guest 0 starts its second processor, the log
+  gets a `[watch]` report every 5 s with where it is: RIP, the code around RIP and the
+  return addresses on its stack. Leave the machine on for a minute before you reset it, so
+  that the log has a few reports. "Debugging and testing" in the architecture doc says how
+  to read them. If guest 0 is Linux, press `e` in GRUB and add
+  `earlyprintk=serial,ttyS0,115200,keep` to the `linux` line. The log then has the
+  kernel's messages too, as `[guest0]` lines.
 - **Bochs.** It emulates VMX, including EPT, and names the VM-entry check that failed.
   That makes it the fastest way to find the cause of "VM entry failed: invalid guest
   state".
@@ -225,11 +263,15 @@ src/                  the VMM, today the kernel that becomes it, in C23 and NASM
   mm/                 frame allocator, page tables, heap, HHDM, PMM, ranges hidden from guest 0
   vtd/                VT-d DMA remapping and the log of blocked DMA
   vmx/                VMX capabilities, VMXON, guest 0's VMCS and EPT, exit handlers, entry checker
+  pci/                config space filter, MSI and MSI-X remapping
+  guest/              the two guests, the world switch, their interrupts and emulated devices
+  lib/                barrier, spinlock, 64-bit multiply and divide
   log/                RAM log ring, a debug log that survives crashes
   sanitizers/         in-kernel KASAN and UBSan runtime, asan preset only
 loader/HvBootPkg/     EDK2 package for hvboot.efi, the UEFI loader
 tests/                host unit tests, built with the system compiler and libc under ASan and UBSan
 tools/hvlog_tail.py   reads the log ring over PCIe DMA from a second machine
+tools/hvctl.c         asks the VMM for a switch, from either guest
 docs/architecture.md  the design
 link.ld               higher-half link script
 CMakeLists.txt        kernel build; the makefile wraps the presets

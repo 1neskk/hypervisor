@@ -25,7 +25,7 @@ Monitor 1 connects to the dGPU and shows Windows. Monitor 2 connects to the moth
 | `src/` | The VMM, which today is the kernel that will become it, in C23 and NASM, linked in the higher half |
 | `loader/` | `HvBootPkg`, the EDK2 package for `hvboot.efi`, the UEFI application `HvBoot`. `make loader` builds it against an EDK2 clone into `build/loader/hvboot.efi`. It is meant to share `src/boot_info.h`. For now its `Include/BootInfo.h` copies that header field for field, with EDK2 names |
 | `tests/` | Host-side unit tests for hardware-independent code, run with `make test` |
-| `tools/` | Host-side helpers; `hvlog_tail.py` reads the log ring over PCIe DMA |
+| `tools/` | Host-side helpers. `hvlog_tail.py` reads the log ring over PCIe DMA. `hvctl.c` is the command that runs in either guest and asks for a switch |
 | `docs/` | This document |
 
 ## Goals and non-goals
@@ -74,19 +74,35 @@ The loader virtualizes the running firmware on every core, then lets the firmwar
 The split follows from the firmware. Windows cannot boot without UEFI boot services, and the real firmware runs only once. Linux boots from its 64-bit entry point with a minimal ACPI table set, so Linux gets the synthetic platform.
 
 1. The firmware boots `hvboot.efi` from the EFI system partition as the default entry. Windows Boot Manager and GRUB stay in the menu as fallbacks.
-2. hvboot reads `hv.cfg`: the RAM split, which device belongs to whom, and the Linux kernel, initramfs and command line.
+2. hvboot reads `hv.cfg`: the RAM split and the Linux kernel, initramfs and command line. M6 adds which device belongs to whom.
 3. hvboot allocates the VMM's memory and all of Linux's RAM as `EfiReservedMemoryType`, so neither the firmware nor Windows ever uses it. Part of Linux's RAM must sit below 4 GiB.
-4. hvboot loads `vmm.elf`, linked in the higher half as today, along with `vmlinuz` and the initramfs, into that memory. It then builds the VMM's page tables and `boot_info`.
+4. hvboot loads `kernel.elf`, linked in the higher half, into that memory. It puts `vmlinuz` and the initramfs into reserved blocks of their own, so that Linux can boot again from untouched copies. Those blocks sit above 4 GiB if there is room. It then builds the VMM's page tables and `boot_info`. Last, it has the firmware's drivers let go of the PCI function that the VMM keeps, as PCI configuration space explains.
 5. hvboot calls the VMM on the boot CPU through a trampoline that saves the caller's control registers, descriptor tables, selectors and segment bases, then switches to the VMM's CR3 and stack. The VMM runs VMXON and copies the saved state into a guest VMCS.
 6. The VMM's VMLAUNCH resumes hvboot at the trampoline's resume label. From here on, hvboot and the firmware run as guest 0.
 7. hvboot runs the same entry on every other core with `EFI_MP_SERVICES_PROTOCOL.StartupAllAPs`. Each core returns to the firmware's idle loop, now in VMX non-root mode.
 8. hvboot returns `EFI_NOT_STARTED` to the boot manager, which then starts the next boot option, as UEFI 2.10 "Boot Manager Programming" says it does after a failed one. With hvboot first in BootOrder, the next option is Windows Boot Manager, or GRUB while M3 to M5 test with Arch. The OS calls ExitBootServices and starts its cores with INIT-SIPI-SIPI, which the VMM emulates.
-9. On the first switch to guest 1, the VMM enters Linux's 64-bit entry point on vCPU 0. It first builds, inside Linux's RAM, the identity page table and GDT that the boot protocol requires.
+9. On the first switch to guest 1, the VMM copies the kernel and initramfs into Linux's RAM and enters Linux's 64-bit entry point on vCPU 0. It first builds, in Linux's private first 1 MiB, the identity page table and GDT that the boot protocol requires.
 10. Linux receives a filled `boot_params`: the e820 map, the command line, the initramfs location, and `acpi_rsdp_addr` pointing at the synthetic tables. Its other vCPUs wait for SIPI until Linux starts them.
 
-`boot_info` v2, from M1, carries the VMM pool. The pool is the one contiguous block that hvboot reserves for the VMM, and the frame allocator manages it. Version 3 adds the debug log ring, which Debugging and testing describes. Version 4 keeps the layout and changes the entry contract. hvboot no longer calls `ExitBootServices()`. It calls the kernel on the boot CPU, then on each AP through MP Services, one CPU at a time on one shared stack. Version 5 keeps the layout again and changes the contract again. The kernel never returns. Its second argument is the physical address of `boot_caller_state_t`, the state the trampoline saved, and the kernel resumes the caller from it as guest 0. Once hvboot runs as guest 0 it stops writing the log ring, which guest 0's EPT leaves out with the rest of the VMM's memory. Later versions add the per-CPU list that maps processor numbers to APIC IDs, the reserved regions for Linux, the parsed config, and where the Linux images were loaded. hvboot allocates every block it hands over as `EfiReservedMemoryType`: the kernel, the page tables, `boot_info`, the stack, the pool and the ring. `boot_info`'s memory map names each block by address, so `boot_info` is the only record of what each block is. UEFI reserves the OS-defined memory types, 0x80000000 and up, for loaders, but hvboot can't use them. In `ExitBootServices()`, EDK2's DXE core indexes a per-type table with each map entry's type, behind a `Type < EfiMaxMemoryType` check. Firmware built for the Microsoft ABI makes that a signed comparison, so these types pass as negative numbers and the read page-faults. The target board's firmware does this. So does an OVMF built with EDK2's `CLANGPDB` toolchain, which reproduces the fault in QEMU.
+`boot_info` v2, from M1, carries the VMM pool. The pool is the one contiguous block that hvboot reserves for the VMM, and the frame allocator manages it. Version 3 adds the debug log ring, which Debugging and testing describes. Version 4 keeps the layout and changes the entry contract. hvboot no longer calls `ExitBootServices()`. It calls the kernel on the boot CPU, then on each AP through MP Services, one CPU at a time on one shared stack. Version 5 keeps the layout again and changes the contract again. The kernel never returns. Its second argument is the physical address of `boot_caller_state_t`, the state the trampoline saved, and the kernel resumes the caller from it as guest 0. Once hvboot runs as guest 0 it stops writing the log ring, which guest 0's EPT leaves out with the rest of the VMM's memory. Version 6 adds the APIC-access page, which Interrupts describes, and `boot_guest1_t`: Linux's RAM below and above 4 GiB, and where hvboot put the kernel, the initramfs and the command line. All sizes in it are 0 when there is no guest 1. hvboot allocates every block it hands over as `EfiReservedMemoryType`: the kernel, the page tables, `boot_info`, the stack, the pool, the ring, the APIC-access page, and guest 1's RAM and images. `boot_info`'s memory map names each block by address, so `boot_info` is the only record of what each block is. UEFI reserves the OS-defined memory types, 0x80000000 and up, for loaders, but hvboot can't use them. In `ExitBootServices()`, EDK2's DXE core indexes a per-type table with each map entry's type, behind a `Type < EfiMaxMemoryType` check. Firmware built for the Microsoft ABI makes that a signed comparison, so these types pass as negative numbers and the read page-faults. The target board's firmware does this. So does an OVMF built with EDK2's `CLANGPDB` toolchain, which reproduces the fault in QEMU.
 
 Other projects have done steps 5 to 7 before. [MiniVisor](https://github.com/tandasat/MiniVisorPkg) and [SimpleVisor](https://github.com/ionescu007/SimpleVisor) both run as UEFI code and virtualize every processor before the OS boots. Read their per-core launch and INIT/SIPI handling before writing this one.
+
+### The `hv.cfg` file
+
+`\hv.cfg` sits next to `\kernel.elf` on the volume that hvboot started from. Each line is `key = value`, and a line that starts with `#` is a comment.
+
+| Key | Value |
+| --- | --- |
+| `linux.ram_low` | Linux's RAM below 4 GiB, such as `512M`. Required. The first 1 MiB of it stands behind Linux's addresses below 1 MiB |
+| `linux.ram_high` | Linux's RAM above 4 GiB, or below if there is no room. Optional |
+| `linux.kernel` | Path of the bzImage on the same volume. Required |
+| `linux.initramfs` | Path of the initramfs. Optional |
+| `linux.cmdline` | The kernel command line |
+
+Sizes are decimal with an optional `K`, `M` or `G`. Each RAM range is one contiguous block. Without the file there is no guest 1. If the file has a line that hvboot doesn't know, or asks for memory or files that aren't there, hvboot logs the reason and also goes on without guest 1, because a mistake in the file must not stop Windows from booting. If the kernel can't use what hvboot loaded, for example because the image isn't a bzImage with a 64-bit entry point, it logs that and does the same. `hvctl info` says whether there is a guest 1.
+
+Keep `linux.ram_low` small. The target has about 1.7 GiB of RAM below 4 GiB, and the firmware and the VMM use part of it. Guest 0's boot loader needs the rest: GRUB takes all of its memory there. So after hvboot has reserved everything, it logs the largest free block below 4 GiB, and goes on without guest 1 if that is under 256 MiB. On 2026-12-24, before that check, `1G` stopped Arch on the target in GRUB with `out of memory`. The firmware then also chose where the images went, and it prefers memory below 4 GiB. In QEMU, GRUB with Arch's 220 MiB of initramfs and microcode booted with 114 MiB free there and failed with 50 MiB.
 
 ### Kernel entry contract
 
@@ -97,13 +113,15 @@ Other projects have done steps 5 to 7 before. [MiniVisor](https://github.com/tan
 - **Return:** the kernel never returns. It puts the CPU in VMX root operation and resumes the caller as guest 0. VM entry loads the caller state, and the guest starts at `resume_rip` with RSP = `resume_rsp`, in `EnterKernel()`, which pops what it pushed and returns to hvboot. A kernel that fails halts that CPU instead.
 - **Boot services** are still running. Nothing calls `ExitBootServices()` until the OS that the firmware boots next does, as guest 0.
 - **CPU state:** interrupts are disabled, and the firmware's GDT and IDT are loaded. Every call runs on the same kernel stack, from its top, with RSP + 8 16-byte aligned.
+- **The local APIC** is enabled and in xAPIC mode on every CPU. The kernel refuses to start otherwise, because guest 0's APIC only has that mode.
 - **CR3** points at the loader's page tables. They map `[0, MaxPhys)` both to itself and at `hhdm_offset`, and the kernel's PT_LOAD segments at their `p_vaddr`.
 - **Addresses** stored in `boot_info` are physical.
 - **The memory map** is the firmware's, taken before the first call. The firmware and hvboot still use what it lists as usable and bootloader-reclaimable.
-- **Handed-over blocks** are the kernel, its page tables, `boot_info` and its memory map, the stack, the VMM pool and the log ring. All are `EfiReservedMemoryType` in the firmware's own map, and guest 0's EPT leaves them out.
+- **Handed-over blocks** are the kernel, its page tables, `boot_info` and its memory map, the stack, the VMM pool, the log ring, the APIC-access page, and guest 1's RAM and images. All are `EfiReservedMemoryType` in the firmware's own map, and guest 0's EPT leaves them out.
 - **The VMM pool** is the only memory the kernel allocates from.
 - **The log ring** is already initialized, and the kernel keeps appending to it. Its address is 0 if the loader couldn't reserve one.
 - **The kernel image** is ET_EXEC for EM_X86_64, linked at or above 0xFFFFFFFF80000000 (`-mcmodel=kernel`), with no relocations.
+- **The kernel's one ELF note**, `boot_note_t`, names the PCI function that the VMM keeps. hvboot disconnects the firmware's drivers from it before the first call. A kernel without the note still boots, and hvboot prints a warning.
 
 ## CPU virtualization
 
@@ -113,11 +131,23 @@ Pinning vCPU n to thread n lets both guests see the real topology, including whi
 
 ### World switch
 
-1. A trigger sets the target guest and sends a switch IPI to all 20 threads. The trigger is an `hvctl` hypercall now and an in-VMM hotkey later. External-interrupt exiting forces an exit even when the guest has interrupts off.
-2. Each thread saves the state the VMCS doesn't hold: the XSAVE area (x87, SSE, AVX), XCR0, the syscall MSRs (STAR, LSTAR, CSTAR, FMASK, KERNEL_GS_BASE), TSC_AUX, SPEC_CTRL, CR2, DR0 to DR3, DR6 and HWP_REQUEST.
-3. Each thread records the TSC at freeze, loads the other guest's VMCS with VMPTRLD and restores that guest's saved state.
-4. The incoming guest's TSC offset grows by the time it spent frozen, so its clock looks continuous.
-5. All threads meet at a barrier, issue IBPB, then VMRESUME together.
+`src/guest/switch.c` is the switch, and `src/guest/state.c` the state it saves.
+
+1. One processor asks for a switch, today through an `hvctl` hypercall and later through an in-VMM hotkey. It sends an IPI to every processor that is in the guest. External-interrupt exiting forces an exit even when the guest has interrupts off. A processor that is already in the VMM sees the request before its next VM entry.
+2. Each processor saves the registers of the outgoing guest that the VMCS doesn't hold. Then all processors meet at a first barrier. The last one to arrive stops the outgoing guest's TSC and, if guest 1 isn't running yet, loads Linux.
+3. Each processor loads the same state of the other guest: the general registers, CR0's CD and NW bits, CR2, DR0 to DR3, DR6, XCR0, the XSAVE area, and the MSRs in the list below. It then makes the other guest's VMCS current and issues IBPB.
+4. All processors meet at a second barrier. The last one to arrive sets the incoming guest's TSC offset so that its TSC goes on from where it stopped.
+5. Each processor writes the new offset to its VMCS, arms the physical APIC timer for the incoming guest's own deadline, and enters.
+
+CR0's CD and NW bits are in the list because VM entry and exit don't change them, although the VMCS has a CR0 field. Linux sets CD on each processor for a moment when it starts, and a switch can come in that moment. Without the save, the other guest would run uncached on that processor until the first one came back.
+
+No guest code runs between the two barriers. One TSC value per guest is therefore enough, and no processor of a guest can see another's clock go back.
+
+The MSRs are STAR, LSTAR, CSTAR, FMASK, KERNEL_GS_BASE, TSC_AUX, SPEC_CTRL, XSS, UMWAIT_CONTROL, PERF_GLOBAL_CTRL, RTIT_CTL, LBR_CTL, MISC_FEATURES_ENABLES and MEMORY_CTRL. Guest 1 can write some of them. The others are guest 0's and would still act on guest 1. Examples are its performance counters, and the #AC on split locks that Linux turns on. Each processor checks which of them it has, because P-cores and E-cores may differ. A P-core and an E-core of the target report the same XCR0 bits and XSAVE size, so one layout serves all. An MSR is written only if its value changes. Two hyperthreads share some of them, such as MEMORY_CTRL, so no processor loads a value before all have saved theirs. The first barrier keeps that order. The VMCS holds the rest of what both guests can write. Every other MSR is out of guest 1's reach, so it keeps guest 0's value.
+
+`hvctl` makes the hypercalls, and `src/hypercall_abi.h` defines them. A guest passes a magic number in RCX. Without it, VMCALL raises #UD, as on a CPU without VMX. `hvctl switch` runs the other guest. From guest 0 it takes an optional time in seconds, after which guest 0 comes back even if guest 1 hangs. The VMX-preemption timer checks that limit, so it can be late by up to one period. `hvctl stats` prints how many switches ran and how long they took. The time runs from the request to the moment the last processor is ready to enter. A switch that boots Linux isn't counted, because copying the images takes far longer.
+
+Guest 1 stops when Linux powers off, resets, triple-faults, or does something that the VMM would treat as fatal in guest 0. The VMM logs the reason and switches back to guest 0. The next switch boots Linux again from the untouched images.
 
 All threads freeze and resume together on purpose. A partly frozen guest hits IPI and watchdog timeouts. Windows bugchecks with CLOCK_WATCHDOG_TIMEOUT when one processor stops responding. Each guest has its own VPID, so the TLB needs no flush.
 
@@ -128,40 +158,38 @@ The VMM itself never uses x87, SSE or AVX registers, because the build passes `-
 | Exit | Why it happens | Handling |
 | --- | --- | --- |
 | CPUID | Hide VMX, add hypervisor leaf 0x40000000, hide Thread Director from Linux | Pass through with masks |
-| MSR access (bitmap) | MTRRs, TSC_DEADLINE, x2APIC ICR, feature control, VMX capability MSRs, package power MSRs | Virtualize; every other MSR passes through |
-| I/O port (bitmap) | PCI ports CF8/CFC, ACPI PM1 control, PM timer, reset ports 0xCF9 and 0x64, debug UART | Filter or emulate |
-| EPT violation | Hidden devices' config pages, VMM memory, emulated device registers | Emulate or deny |
+| MSR access (bitmap) | Guest 0: the APIC base, the TSC, TSC_ADJUST, TSC_DEADLINE and the x2APIC range. Guest 1: every MSR except a short list | Virtualize the TSC and APIC ones. Guest 0 reaches every other MSR directly. Guest 1 gets #GP |
+| I/O port (bitmap) | Guest 0: PCI ports CF8/CFC, the PM timer, COM1's data register and the 8259s' command ports. M8 adds PM1 control. Guest 1: every port | Filter or emulate. What guest 0 sends to COM1 and the 8259s goes on to the hardware, and the log ring gets a copy of the COM1 output |
+| EPT violation | PCI config space, MSI-X tables, the IOAPIC, the HPET, and memory the guest may not touch | Emulate or deny |
+| APIC access, APIC write, virtualized EOI | What the CPU can't finish in the virtual APIC: IPIs, the timer, and the EOI of a level-triggered interrupt | Emulate |
 | INIT, SIPI | Core startup in both guests | Emulate reset and real-mode entry; needs unrestricted guest |
-| Triple fault | A guest crashed | Restart that guest only |
+| Triple fault | A guest crashed | Guest 0's resets the machine. Guest 1's stops guest 1 |
 | VMCALL | `hvctl` and the guest agents | Hypercall API |
-| External interrupt | Device interrupts, switch IPIs | Route to the right guest |
+| External interrupt | Device interrupts, the physical APIC timer, IPIs between processors | Route to the right guest |
+| NMI, NMI window, interrupt window | NMIs, and interrupts from the 8259 | Inject when the guest can take them |
 | XSETBV | Always exits | Validate, then execute |
-| Preemption timer | Background slices, a v2 option | Drives the duty cycle |
+| Preemption timer | Runs on the boot processor | Polls the VT-d units for blocked DMA, checks the switch's time limit, and logs where a starting guest 0 is |
 
 HLT does not exit. An idle guest halts the real core, and its interrupts wake it as usual.
 
-M3 and M4 handle the exits one guest needs, in `src/vmx/exit.c`. Everything else is fatal.
+`src/vmx/exit.c` handles the exits. Any other exit is fatal for the guest that caused it. For guest 0 that halts the processor, and for guest 1 it stops guest 1.
 
-- **CPUID** passes through with VMX and SMX hidden. OSXSAVE and OSPKE follow the guest's CR4. Leaf 0x40000000 returns the signature `ElfKernelVMM`, and the rest of 0x40000000 to 0x4FFFFFFF returns zeros. The hypervisor-present bit, CPUID.1:ECX[31], stays clear, so guest 0 looks like bare metal and no OS reads those leaves. Tools that check the bit first, such as `systemd-detect-virt`, therefore report no hypervisor. `cpuid -1 -l 0x40000000` asks for the leaf directly and shows the signature. hvboot reads leaf 0x40000000 to refuse to start twice.
+- **CPUID** passes through with VMX and SMX hidden. OSXSAVE and OSPKE follow the guest's CR4. Leaf 0x40000000 returns the signature `ElfKernelVMM`, and the rest of 0x40000000 to 0x4FFFFFFF returns zeros. The hypervisor-present bit, CPUID.1:ECX[31], stays clear, so guest 0 looks like bare metal and no OS reads those leaves. Tools that check the bit first, such as `systemd-detect-virt`, therefore report no hypervisor. `cpuid -1 -l 0x40000000` asks for the leaf directly and shows the signature. hvboot reads leaf 0x40000000 to refuse to start twice. Guest 1 sees less, as `src/guest/guest1_policy.c` lists: no PMU, power management, machine checks, CET or Thread Director, and nothing else that it would share with guest 0 or that the switch doesn't save. Its hypervisor-present bit is set, because Linux then leaves the microcode alone.
 - **MOV to CR0** exits only when it changes a bit VMX fixes, such as NE. The VMM emulates the write, including entering and leaving IA-32e mode when PG changes, and the guest reads its own value from the read shadow. `src/vmx/emulate.c` decides what the write does, including when it raises #GP, and `tests/test_vmx_emulate.c` tests it. Turning on 32-bit PAE paging this way is fatal, since the VMM does not load PDPTEs. **MOV to CR4** exits only for VMXE or a bit the CPU doesn't support, and gets #GP, as on a CPU without VMX.
 - **XSETBV** is checked against the XCR0 rules and CPUID leaf 0xD, then executed. **INVD** runs as WBINVD. **GETSEC**, the VMX instructions and VMFUNC get #UD.
-- **WRMSR to the x2APIC ICR** exits, so every IPI a guest sends in x2APIC mode costs one exit. The VMM runs the write for the guest, and a value the CPU refuses gives the guest its #GP. INIT and SIPI are the exception, and the reason for the trap.
-- **INIT and SIPI.** The CPU discards a SIPI unless its target already waits for one (SDM Vol. 3C, "Other Causes of VM Exits"). Under a VMM the target gets there only by handling the INIT exit and resuming, and on Intel CPUs Linux sends both SIPIs within about 20 µs of the INIT (`smp_set_init_udelay()` in `arch/x86/kernel/smpboot.c`). No handler can promise to be that fast. So the sender's exit posts the INIT and then the vector in the target's per-CPU area, and sends only the INIT for real, as a doorbell. The target takes the INIT exit, waits in the VMM until the vector is there, applies the INIT reset state and starts in real mode at the vector's page. The start line in the log says which APIC mode the sender was in and how many TSC ticks the INIT took to arrive. `src/vmx/startup.c` holds the states, and `tests/test_vmx_startup.c` runs them through every order of the two processors' steps.
-  - The doorbell relies on the CPU holding an INIT that arrives in VMX root operation until the next VM entry. The SDM only says such an INIT is blocked. So each AP sends itself one before VMLAUNCH, and its first exit reports whether it was held. All 19 APs of the target held it.
-  - A processor that isn't under the VMM yet, or that an INIT the VMM didn't trap left in the CPU's wait-for-SIPI state, gets a real SIPI.
-  - In xAPIC mode the ICR is memory, so M4 traps the whole xAPIC page. "EPT violation on the xAPIC page" below describes how. An INIT or SIPI from there takes the same path as one from the x2APIC ICR. One with a logical destination is the exception and goes straight to the hardware.
-  - INIT does not reset the target's local APIC, as it would on bare metal.
-  - INIT on the boot processor, and a guest triple fault, reset the machine through the FADT reset register or port 0xCF9.
-- **EPT violation on the xAPIC page.** Without a DMAR, Linux and Windows both use xAPIC mode, so guest 0's EPT leaves this page out and every access to it exits. The VMM reads the instruction through the guest's own page tables, does the read or write on this processor's real APIC, and skips the instruction. `src/vmx/insn.c` decodes only 32-bit MOVs, the way an OS reads and writes APIC registers. At the first access it can't decode, the VMM maps the page for good and prints a WARNING with the bytes. The guest then runs as it did under M3, where a SIPI that follows its INIT too soon is lost. Each EOI and IPI in xAPIC mode costs an exit until M5 virtualizes the APIC.
-- **Any other EPT violation** is guest 0 touching memory it may not: the VMM's blocks, a VT-d unit's registers, or an address past the EPT's limit. The VMM logs the processor, the access, the guest-physical address and RIP, and injects #GP. It stays fatal if the access came from delivering an event, which the #GP would lose. An EPT misconfiguration is a bug in the EPT builder and is fatal too.
-- **The VMX-preemption timer** runs on the boot processor only. Its exit polls the VT-d units for blocked DMA, as Devices and VT-d describes.
-- **NMIs** do not exit. One that arrives while the CPU is in VMX root operation goes to the VMM's handler, which marks it pending, and the exit injects it on the way back to the guest. If the guest blocks NMIs at that moment, or the NMI arrives after that last check and before the VMRESUME, it waits until a later exit, which is a known gap.
-- The MSR bitmap has one bit set, for writes to the x2APIC ICR, and there is no I/O bitmap. Every other MSR and every port passes through, MTRR writes and resets included. The table above is the plan for M5 and later.
+- **INIT and SIPI** never reach the hardware once the target processor is under the VMM. The sender's exit posts them in the target vCPU's `events` and kicks that processor. The target applies the INIT reset state, waits in the HLT activity state, and starts in real mode at the vector's page when the SIPI is there. So a SIPI that comes too soon after its INIT isn't lost, although Linux on Intel CPUs waits only about 20 µs between them (`smp_set_init_udelay()` in `arch/x86/kernel/smpboot.c`). `src/vmx/startup.c` holds the states, and `tests/test_vmx_startup.c` tests them.
+  - A processor that isn't under the VMM yet gets the real IPI, because the firmware starts the APs for hvboot this way.
+  - An INIT for guest 0's boot processor, and a guest 0 triple fault, reset the machine through the FADT reset register or port 0xCF9. The same events in guest 1 stop guest 1.
+- **APIC accesses.** Interrupts describes the virtual APIC. When the CPU can't complete an access itself, the VMM reads the instruction through the guest's own page tables, does the access and skips the instruction. The same code, `src/guest/mmio.c`, serves every emulated register page. `src/vmx/insn.c` decodes MOV, MOVZX, MOVSX and MOVS, and the arithmetic, compare and test instructions that compilers make of `reg |= x` or `if (reg != x)`. It refuses LOCK, XCHG and anything else, and every instruction outside 64-bit mode.
+- **EPT violations.** An access to an emulated page goes to that page's handler. Any other is a guest touching memory it may not: the VMM's blocks, the other guest's RAM, a VT-d unit's registers, or an address past the EPT's limit. The VMM logs the processor, the access, the guest-physical address, RIP and the instruction's bytes, and injects #GP. An instruction that the decoder doesn't know gets the same, so the log shows what to add. The violation is fatal if the access came from delivering an event, which the #GP would lose. An EPT misconfiguration is a bug in the EPT builder and is fatal too.
+- **The VMX-preemption timer** runs on the boot processor only. Its exit polls the VT-d units for blocked DMA, as Devices and VT-d describes, and ends guest 1's turn if `hvctl switch` gave it a time limit. Until guest 0 starts its second processor, it also logs where guest 0 is, as Debugging and testing describes.
+- **NMIs** exit, and the VMM uses virtual NMIs, so it knows when the guest can take one. Each NMI goes to guest 0, the platform owner. One that arrives while guest 1 runs waits until guest 0 runs again. IPIs with NMI delivery stay inside the guest that sent them.
+- **An event that an exit interrupted** goes in again with the next VM entry.
 
 ### CPU state shared across threads
 
 - **Thread Director, or HFI.** Its feedback table pointer is package-wide. Give it to Windows, whose scheduler uses it, and clear CPUID.06H:EAX bit 19 for Linux.
-- **Package power and thermal MSRs.** These hold the RAPL limits and the package thermal interrupt. Windows writes them, and Linux reads them.
+- **Package power and thermal MSRs.** These hold the RAPL limits, the performance-state requests and the package thermal interrupt. They are Windows's, and its settings stay in force while Linux runs. Linux sees no such feature in CPUID and gets #GP from the MSRs.
 - **Microcode.** Keep it current through BIOS updates or load it in hvboot. In VMX non-root operation the CPU ignores writes to the microcode load MSR, 0x79, so no guest can load microcode, Arch's early initramfs microcode included (SDM Vol. 3C, "Changes to Instruction Behavior in VMX Non-Root Operation").
 
 ### Background guest, a v2 option
@@ -174,19 +202,20 @@ RAM is split statically, and each guest's guest-physical addresses equal host-ph
 
 | Region | Owner | Where it comes from |
 | --- | --- | --- |
-| VMM image, heap, VMCSs, EPT and VT-d tables | VMM | Reserved by hvboot; mapped in neither guest's EPT nor any IOMMU domain |
+| VMM image, heap, VMCSs, EPT and VT-d tables, APIC-access page | VMM | Reserved by hvboot; mapped in neither guest's EPT nor any IOMMU domain |
 | Log ring | VMM | Reserved by hvboot; in neither guest's EPT. The log reader's IOMMU domain maps it read-only, and no other domain maps it |
 | Linux RAM below 4 GiB | Linux | Reserved by hvboot; DMA32 buffers and boot structures need it |
 | Linux RAM above 4 GiB | Linux | Reserved by hvboot; the bulk of Linux's share |
+| Linux's kernel and initramfs as read from the disk | VMM | Reserved by hvboot; mapped in neither guest's EPT, so each boot of Linux starts from the same bytes |
 | Everything else the firmware reports as usable | Windows | Left in the firmware's memory map |
-| First 1 MiB of guest 1 | Linux, remapped | Both OSes put real-mode core-startup code there, so Linux's first 1 MiB maps to private pages instead of identity |
+| First 1 MiB of guest 1 | Linux, remapped | Both OSes put real-mode core-startup code there, so Linux's first 1 MiB maps to the first 1 MiB of its RAM below 4 GiB, which is then not at its own address |
 
 EPT design:
 
 - Four-level EPT, one per guest. Use 1 GiB pages where a range is uniform, and split down to 2 MiB and 4 KiB only at region edges and trapped pages.
 - Memory types come from the firmware's MTRRs, read at boot: write-back for RAM, uncached for MMIO. With EPT on, the guest's PAT combines with the EPT type, so a guest's write-combining framebuffer still works.
 - The VMM records guest writes to MTRRs and does not apply them. In M3 they still reach the hardware. With EPT on, the EPT memory type takes the MTRR type's place for guest accesses, so such a write changes only the VMM's own accesses.
-- The VMM builds each guest's IOMMU domain from the same region list as its EPT, so the CPU's view and the devices' DMA view always match. For guest 0 that list is `phys_holes_t` in `src/mm/holes.h`: the blocks hvboot handed over and every VT-d unit's registers. The domain also leaves out the interrupt range at `0xFEE00000`, which VT-d entries must not map.
+- The VMM builds each guest's IOMMU domain from the same region list as its EPT, so the CPU's view and the devices' DMA view always match. For guest 0 that list is `phys_holes_t` in `src/mm/holes.h`: the blocks hvboot handed over and every VT-d unit's registers. The domain also leaves out the interrupt range at `0xFEE00000`, which VT-d entries must not map. Guest 0's EPT leaves out more than that list, because its CPUs may only reach the emulated registers through the VMM: the ECAM window, the IOAPIC, the HPET and each MSI-X table in use. Guest 1's EPT maps only its RAM, as write-back, and the APIC-access page. It has no devices yet, so it has no domain.
 - There is no overcommit and no ballooning, and the accessed and dirty flags are off.
 
 The split stays undecided until the RAM size is known. Risks and open questions tracks it.
@@ -198,48 +227,59 @@ Windows is the platform owner. It runs the firmware's ACPI code and drives power
 ### ACPI
 
 - **Windows** sees the real tables, minus DMAR and HPET. Without DMAR, Windows never tries to drive the IOMMU. Devices it doesn't own are absent from PCI.
-  - The VMM hides the DMAR by renaming it to `XMAR` in place and correcting its checksum, as Xen does. Removing its XSDT entry would move the other entries, and the firmware may still add to that list. The HPET stays visible until time virtualization needs it hidden.
-- **Linux** sees tables the VMM generates. The FADT has the HW_REDUCED_ACPI flag, so there are no PM1 registers and no SCI. The MADT lists all 20 x2APICs, and the MCFG points at the filtered config window.
-- Linux's DSDT holds one PCI root bridge whose `_CRS` windows cover the BARs of Linux's devices and the dGPU. [cloud-hypervisor](https://github.com/cloud-hypervisor/cloud-hypervisor) generates the same minimal set, and its ACPI code is a good reference.
+  - The VMM hides the DMAR by renaming it to `XMAR` in place and correcting its checksum, as Xen does. Removing its XSDT entry would move the other entries, and the firmware may still add to that list. The HPET becomes `XPET` the same way.
+- **Linux** sees tables the VMM generates. The FADT has the HW_REDUCED_ACPI flag, so there are no PM1 registers and no SCI. The MADT lists all 20 local APICs, and the MCFG points at the filtered config window. There is no IOAPIC. `src/acpi/build.c` writes the tables into Linux's first 1 MiB each time Linux boots. The FADT's sleep registers and its reset register are ports that the VMM traps.
+- Linux's DSDT, `src/acpi/guest1.asl`, holds one PCI root bridge and a serial port. The compiled table is in the repository, so the build doesn't need `iasl`. In M6 the bridge's `_CRS` gets windows that cover the BARs of Linux's devices and the dGPU. [cloud-hypervisor](https://github.com/cloud-hypervisor/cloud-hypervisor) generates the same minimal set, and its ACPI code is a good reference.
 - Linux can also run as a Jailhouse guest with no ACPI at all, configured from a setup_data block in `arch/x86/kernel/jailhouse.c`. Read that code even if the design doesn't use it.
 
 ### PCI configuration space
 
-In the ECAM window, each PCI function's config space is exactly one 4 KiB page, so EPT can filter it per function:
+Neither guest's EPT maps the ECAM window. Each access exits, and `src/pci/filter.c` decides by the function it names:
 
-- **Owned function:** mapped read-only. Reads don't exit. Writes exit, so the VMM can rewrite MSI programming and check BAR changes.
-- **Hidden function:** not mapped. Reads return all ones, which means no device, and the VMM drops writes.
-- **Shared bridge:** the dGPU's root port. The VMM traps every access to it and shadows it per guest.
+- **Owned function:** the access goes to the hardware, except that the guest sees and changes only its own copy of the MSI and MSI-X registers.
+- **Hidden function:** reads return all ones, which means no device, and the VMM drops writes.
+- **Shared bridge:** the dGPU's root port. From M7 on, the VMM shadows it per guest.
 
-The legacy CF8/CFC ports go through the I/O bitmap with the same rules. The VMM also traps each passed-through device's MSI-X table page.
+The CF8/CFC ports take the same path, and each guest has its own address register. An earlier version of this design mapped owned functions read-only, so that reads didn't exit. The guest would then read the VMM's MSI values instead of its own. OSes read config space mainly while they start and when a driver loads, so an exit for each read costs little.
+
+Until M6, guest 0 owns every function except the log reader at `07:00.0` and the root port above it. The port is hidden too, because an OS that sees an empty port may turn it off or give its buses away. If the port were function 0 of a device with more functions, hiding it would hide those as well, so the VMM leaves such a port visible and prints a warning. Guest 1 owns nothing and reads all ones everywhere.
+
+The firmware sees the log reader as an NVMe drive, and its driver is already using the card when hvboot starts. The launch then takes away the card's config space and its DMA, except for the ring, and the driver doesn't notice. In QEMU it went on retrying, and GRUB never got past its search for disks. On the target the card's blocked reads went on for 9 to 19 s in each M5 boot. So hvboot disconnects the firmware's drivers from the card in `DeviceDetach()`. It does that before it calls the kernel, because a driver may send the card a last command as it stops, and hangs if the VMM blocks the answer. After the launch the card reads as absent, so no driver starts on it again. hvboot takes the card's address from the note in `kernel.elf`, so that `LOG_READER` stays the only place that names it. On the target, the log of the first boot with this change has no blocked read.
 
 ### Interrupts
 
-- The VMM owns the physical local APICs. Each guest gets a virtual x2APIC with APIC virtualization, so interrupt delivery and EOIs don't exit.
-- IPIs exit on the ICR write and become posted interrupts on the target thread. With 1:1 pinning, vCPU m always runs on thread m, so this is a table lookup. M3 already traps the write and forwards it, and INIT and SIPI already go through memory instead of the hardware, as Exits the VMM handles describes.
-- Device MSIs go through VT-d interrupt remapping, and the VMM blocks compatibility-format interrupts. The VMM posts an interrupt for the frozen guest into its descriptor without a notification, and the guest receives it when it resumes.
-- The VMM virtualizes Windows' IOAPIC. Its redirection entries become remapped interrupts, and the IOAPIC carries the ACPI SCI and a few legacy lines. Linux has no IOAPIC and uses only MSI and MSI-X.
+- **The physical local APICs** are the VMM's, in x2APIC mode. Each guest gets a virtual xAPIC through the CPU's APIC virtualization, so TPR accesses, EOIs and most register reads and writes don't exit. CPUID hides x2APIC mode. Without a DMAR both OSes pick xAPIC mode anyway, and with one mode there is one set of registers to test.
+- **IPIs** exit on the ICR write. The VMM sets the vector's bit in the target vCPU's posted-interrupt descriptor and sends a notification IPI if that vCPU is in the guest, which then takes the interrupt without an exit. With 1:1 pinning, finding the target is a table lookup.
+- **Device interrupts** go through VT-d interrupt remapping. Every MSI, MSI-X entry and IOAPIC pin has its own entry in one table of 4096 that all units share. The entry checks the requester ID and names a processor and a vector that the VMM picked. The interrupt exits, and the VMM looks up which guest and which guest vector it stands for and requests that vector in the guest's virtual APIC.
+- **MSI and MSI-X.** The VMM keeps the guest's address and data and writes a message in the remappable format to the device. While a function has MSI-X enabled, the pages of its table are out of the guest's EPT, so the VMM sees each change. While it is disabled, the registers hold the guest's own values.
+- **The frozen guest's interrupts.** The physical interrupt arrives while the other guest runs. The VMM requests it in the frozen guest's virtual APIC, and the guest takes it when it resumes.
+- **The IOAPIC.** Guest 0 works on a copy of the redirection entries, which carry the ACPI SCI and a few legacy lines. When a level-triggered interrupt arrives, the VMM masks the pin until the guest's EOI, because the guest may be frozen for minutes. The EOI of such a vector exits, and no other does. Linux has no IOAPIC and uses only MSI and MSI-X.
+- **What VT-d blocks.** The VMM turns on extended interrupt mode, so a unit blocks every interrupt in the compatibility format. A device can then send only the interrupts that its own entries name. Functions behind a PCIe-to-PCI bridge send with the bridge's requester ID, so the VMM doesn't check theirs.
+- **Guest 0's local sources.** Its LINT0, LINT1, performance-monitoring, thermal and CMCI entries reach the physical APIC. Guest 1's do not.
+- **The 8259s.** They stay guest 0's, and their output reaches the boot processor through LINT0. Their interrupts bypass the virtual APIC, so the VMM injects the vector itself, at an interrupt-window exit if the guest can't take it yet.
+  - An exit acknowledges an interrupt even while the guest has interrupts off, which a bare CPU never does. That matters when the guest initializes an 8259. The first write, ICW1, unmasks every IRQ, and the vector base comes only with the next one, ICW2. An IRQ that waits in between gets a vector from the old base, which is 0 after a reset, and the guest would take that vector as an exception once it turns interrupts on.
+  - So the VMM traps the two command ports. On ICW1 it takes back an interrupt that the guest hasn't seen yet, and keeps LINT0 masked until the guest can take interrupts. It logs each ICW1 in an `[interrupt]` line, with the IRQs that waited (IRR) and the guest's LINT0 entry.
 - VMX root runs with interrupts disabled, and external interrupts arrive as VM exits.
 
 ### Time
 
-- **TSC:** each guest sees the host TSC plus its own offset, and the offset grows by the time the guest spent frozen. Both guests use the TSC as their clock, and Linux gets `tsc=reliable`.
-- **LAPIC timer:** writes to TSC_DEADLINE exit, and the VMM translates them through the offset and arms the physical timer. The VMM keeps a frozen guest's deadline in software.
-- **HPET:** the VMM hides it from both guests.
-- **ACPI PM timer:** the VMM traps Windows' port and emulates it from the TSC, so it agrees with the offset. Linux has no PM timer.
-- **Wall clock:** after a resume it lags by the frozen time. chrony on Arch and Windows Time correct it, and `hvctl` can ask for an immediate resync.
+- **TSC:** each guest sees the host TSC plus its own offset. The offset is set at each switch so that the guest's TSC goes on from where it stopped. The VMM never writes the physical TSC. A guest's write to its TSC or to TSC_ADJUST moves only that vCPU's offset. Both guests use the TSC as their clock, and Linux should get `tsc=reliable` on its command line, since it has no other clock to check the TSC against.
+- **LAPIC timer:** the VMM emulates it, in TSC-deadline mode as well as in the one-shot and periodic modes. It arms the physical timer, in TSC-deadline mode, for whichever guest runs. A frozen guest's deadline is in that guest's own TSC, so it waits with the guest.
+- **HPET:** the VMM hides its table from guest 0 and has none for guest 1. If guest 0 finds the HPET anyway, its registers work, and its messages go through interrupt remapping. The HPET doesn't stop while guest 0 is frozen.
+- **ACPI PM timer:** the VMM traps Windows' port and emulates it from guest 0's TSC, so the two agree. Linux has no PM timer.
+- **Wall clock:** after a resume it lags by the frozen time. chrony on Arch and Windows Time correct it, and `hvctl` can later ask for an immediate resync. Linux has no real-time clock yet, so its clock starts at 1970 until something sets it. In M6 it has a network for that.
 
 ### Power and reset
 
-- **Windows shutdown:** the VMM traps the PM1 control write. On an S5 request it asks Linux to shut down, waits, then performs the real power-off.
-- **Linux shutdown or reboot:** the VMM parks or restarts guest 1 only.
-- **Resets.** The VMM traps resets from both guests through 0xCF9, through the keyboard controller when a guest writes 0xFE to port 0x64, and through the FADT reset register.
-- **Sleep and hibernation.** The VMM refuses both in v1. Turn off hibernation and Fast Startup in Windows, because Fast Startup hibernates the Windows kernel at shutdown.
+- **Windows shutdown, in M8:** the VMM traps the PM1 control write. On an S5 request it asks Linux to shut down, waits, then performs the real power-off.
+- **Linux shutdown or reboot:** the VMM stops guest 1 only and switches to Windows. The next switch boots Linux again.
+- **Resets.** The VMM traps guest 1's resets through 0xCF9, which its FADT names, and through the keyboard controller, when it writes 0xFE to port 0x64. Guest 0's still reach the hardware and reset the machine, Linux with it. M8 traps them for the shutdown flow.
+- **Sleep and hibernation.** Neither works in v1, and until M8 the VMM doesn't stop Windows from trying. Turn off hibernation and Fast Startup in Windows, because Fast Startup hibernates the Windows kernel at shutdown.
 - **SMM:** firmware SMIs still run while either guest is active, and the VMM can't see or stop them.
 
 ## Devices and VT-d
 
-`hv.cfg` gives every PCI function exactly one owner, and VT-d enforces it. Each guest's devices are in an IOMMU domain that maps only that guest's RAM.
+From M6 on, `hv.cfg` gives every PCI function exactly one owner, and VT-d enforces it. Each guest's devices are in an IOMMU domain that maps only that guest's RAM.
 
 | Device | Owner | Notes |
 | --- | --- | --- |
@@ -255,7 +295,7 @@ The legacy CF8/CFC ports go through the I/O bitmap with the same rules. The VMM 
 | PCH HD Audio | Windows | Linux uses a USB audio device on its own card |
 | TPM, SMBus, SPI, eSPI, PMC, thermal | Windows | The platform owner; Windows 11 needs the TPM |
 | VT-d remapping units | VMM | Hidden from both guests |
-| PCILeech FPGA, the log reader, at `07:00.0` | VMM | Hidden from both guests by M5's PCI filter. Its own domain lets it read the log ring, as described below. `hv.cfg` can give it to a guest later |
+| PCILeech FPGA, the log reader, at `07:00.0` | VMM | The PCI filter hides it from both guests, with the root port above it. Its own domain lets it read the log ring, as described below. `hv.cfg` can give it to a guest later |
 | Debug serial port or USB debug port | VMM | See Debugging and testing |
 
 The iGPU needs three things to work under Linux:
@@ -267,15 +307,15 @@ The iGPU needs three things to work under Linux:
 VT-d setup:
 
 - Use legacy mode, with a root table, context tables and second-level page tables. Scalable mode adds nothing this design needs. Program every remapping unit, including the iGPU's dedicated one.
-- M4 puts every function of every bus in domain 1, guest 0's, except the log reader. All units share one root table. Every bus shares one context table, except the log reader's bus, which has its own. The tables never change after boot, so M4 invalidates through registers and leaves queued invalidation off. The target's units don't look in the CPU's caches when they read the tables, so the VMM runs WBINVD once after it builds them.
+- M4 puts every function of every bus in domain 1, guest 0's, except the log reader. All units share one root table. Every bus shares one context table, except the log reader's bus, which has its own. The DMA tables never change after boot. The target's units don't look in the CPU's caches when they read the tables, so the VMM runs WBINVD once after it builds them, and CLFLUSH after each change to an interrupt remapping entry. M5 turned on queued invalidation, because interrupt remapping needs it. Once it is on, every invalidation has to go through the queue, which all processors share behind a lock.
 - The VMM turns on each unit before it launches guest 0. The log shows the GSTS register each unit was found with. If firmware left DMA remapping, interrupt remapping or queued invalidation on, the VMM turns it off and prints a warning. Such firmware may also access the unit later, and the VMM denies that access. If the warning appears on the target, turn off the IOMMU's pre-boot protection in firmware setup.
 - Domain 1 is Windows, domain 2 is the log reader, and domain 3 is Linux. The dGPU's context entry points at whichever domain owns it now.
-- The log reader is the one device that may reach VMM memory, and only the log ring, and only to read it. So the second PC can follow the log while a guest runs, and a fault in the card or a wrong command on that PC can't write to the VMM. The CMake setting `LOG_READER` holds the card's PCI address, `07:00.0` by default, until `hv.cfg` exists. Check it after you add or move a card, because PCI bus numbers can change. If it names the wrong device, that device can read the log, and the card's reads are blocked and logged.
-- Until M5's PCI filter hides the card, guest 0 loads its NVMe driver for it, so domain 2 also maps what domain 1 maps. Guest 0 could then have the card copy the log into its own memory, but not change the log. After M5 the domain holds only the ring, and the VMM has to turn on the card's bus mastering itself.
-- Interrupt remapping is on, and the VMM blocks compatibility-format interrupts. M5 builds this, since every MSI, MSI-X and IOAPIC entry has to be rewritten first, with M5's traps. Until then a device can still send any interrupt message, an NMI or INIT included, to any processor.
-- The VMM logs the device, address and reason of each blocked DMA. An unexpected fault is the first sign of a wrong ownership map. The boot processor polls the units from a VMX-preemption timer exit, and the fault interrupt stays masked. The timer fires after about 0.3 s, not counting the time that processor spends in a deep idle state. On the target an idle CPU 0 spends most of its time in C8 and C10, so a report can come seconds late. A target unit has one fault record, so of several faults between two polls it keeps the first, and the log says when others were lost. A repeat of the last source and reason is printed only when its count reaches a power of two, so a device that faults forever can't fill the log ring.
+- The log reader is the one device that may reach VMM memory, and only the log ring, and only to read it. So the second PC can follow the log while a guest runs, and a fault in the card or a wrong command on that PC can't write to the VMM. The CMake setting `LOG_READER` holds the card's PCI address, `07:00.0` by default. The kernel uses it, and hvboot reads it from `kernel.elf`. Check it after you add or move a card, because PCI bus numbers can change. If it names the wrong device, that device can read the log, and the card's reads are blocked and logged.
+- Domain 2 holds only the ring. The PCI filter hides the card, so no guest programs it, and the VMM turns on the bus mastering of the card and of the port above it. Guest 0's EPT still maps the card's BARs, since the VMM doesn't read BARs. A guest that guesses their address can write to the card's registers, but the card can still only read the ring. The port also keeps decoding its address window, which guest 0 now sees as free, so an OS that places another device's BAR there would cause a conflict. The card itself stops decoding if the firmware's driver turns that off when it lets go, as the target's does. The VMM turns off neither.
+- Interrupt remapping is on, and the VMM blocks compatibility-format interrupts, as Interrupts describes. The VMM turns it on first and then rewrites the IOAPIC, HPET and MSI entries that the firmware left enabled. An interrupt that one of them sends in between is lost.
+- The VMM logs the device, address and reason of each blocked DMA. An unexpected fault is the first sign of a wrong ownership map. The boot processor polls the units from a VMX-preemption timer exit, whichever guest runs, and the fault interrupt stays masked. The timer fires after about 0.3 s, not counting the time that processor spends in a deep idle state. On the target an idle CPU 0 spends most of its time in C8 and C10, so a report can come seconds late. A target unit has one fault record, so of several faults between two polls it keeps the first, and the log says when others were lost. A repeat of the last source and reason is printed only when its count reaches a power of two, so a device that faults forever can't fill the log ring.
 
-While a guest is frozen, its devices keep running. Its NVMe drive finishes queued commands, and its NIC fills its receive rings and then drops packets. Their interrupts queue until the guest resumes.
+While a guest is frozen, its devices keep running. Its NVMe drive finishes queued commands, and its NIC fills its receive rings and then drops packets. Their interrupts queue in the guest's virtual APIC until the guest resumes.
 
 Devices behind a bridge without ACS can DMA to each other without the IOMMU seeing it. Between two cooperating OSes that's acceptable, but check the IOMMU groups under Arch, in `/sys/kernel/iommu_groups`, to know where the boundaries are.
 
@@ -293,8 +333,8 @@ Wiring:
 ### Focus switch v1, with no input code in the VMM
 
 - The keyboard and mouse go through a two-port USB switch. One port connects to the PCH USB controller, which Windows owns, and the other to the add-in card, which Linux owns.
-- A global shortcut in each OS runs `hvctl focus`: a Niri keybind on Arch, and a small tray tool or AutoHotkey script on Windows.
-- `hvctl` executes VMCALL from user mode. VMCALL always exits in a guest, and the VMM accepts the focus call from ring 3 because it's harmless.
+- A global shortcut in each OS runs `hvctl switch`: a Niri keybind on Arch, and a small tray tool or AutoHotkey script on Windows.
+- `hvctl` executes VMCALL from user mode. VMCALL always exits in a guest, and the VMM accepts its calls from ring 3 because they're harmless.
 - The user presses the shortcut, then the switch button. The method is crude, but it tests the whole CPU path before any USB work.
 
 ### Focus switch v2, with input in the VMM
@@ -361,7 +401,13 @@ Each gate leaves something usable on its own: a hardware report, a one-OS hyperv
 
 ### Phase C, two guests
 
-- **M5, second guest and world switch.** Scope: RAM split, PCI filter, synthetic ACPI, Linux direct boot, APIC and time virtualization, VT-d interrupt remapping, gang switch. In the exit test, `hvctl` switches in under 1 ms, and 1,000 switches run with no crash and no time jump.
+- **M5, second guest and world switch.** Scope: RAM split, PCI filter, synthetic ACPI, Linux direct boot, APIC and time virtualization, VT-d interrupt remapping, gang switch. In the exit test, `hvctl` switches in under 1 ms, and 1,000 switches run with no crash and no time jump. The code is written. In QEMU the test passes with 4 processors. With 16 and 20 nothing crashed and no clock jumped, but some switches took longer than 1 ms. On the target, two switches have been measured, and the 1,000 switches have not run. The code is in `src/guest/`, `src/pci/`, `src/vtd/`, `src/vmx/vapic.c` and `src/acpi/build.c`, and `tools/hvctl.c` is the command.
+  - **Setup.** In QEMU with nested KVM and an emulated IOMMU, Arch's kernel ran as guest 0 through GRUB and as guest 1 through the direct boot. Both guests used all processors, checked their clocks and registers all the time, and guest 0 read from a disk.
+  - **Switches.** 1,201 switches ran with 4, 16 and 20 processors on the release, debug and asan builds, and 200,000 with 4 processors on the release build. No TSC or monotonic clock went back, on one processor or between two. No register, debug register or AVX state changed, and no disk read failed or took over a second.
+  - **Time.** In the final runs on 2026-12-24, a switch took 17 to 19 µs on average with 4 processors, and the longest took 0.35 ms. One of the 200,000 took 2.3 ms. With 16 busy processors the average was 150 to 174 µs, and single switches took up to 19 ms. With 20 the average was 8 to 10 ms, and single switches took up to 55 ms. The machine has 20 threads and its desktop was in use, so other work stops some of the virtual processors, and a switch waits for the last one. In an earlier test, 20 vCPU threads waited 4.7 s for a host CPU, and 16 waited 24 ms. The best run with 16 processors, on an earlier build, averaged 47 µs, and its longest switch took 0.7 ms. The time of many switches has to be measured on the target.
+  - **On the target.** On 2026-12-24 the release build ran with Windows as guest 0 on all 20 processors. `hvctl switch 30` from Windows booted Arch's kernel as guest 1, which started its 19 other processors and ran its initramfs until it needed a root disk. Windows came back by itself, and that switch took 41.5 µs. The first switch isn't timed, because it copies Linux's images. The VMM denied seven reads of config register 50h of the host bridge, with no instruction bytes in the log. The low RIPs point to a 32-bit program, which the decoder doesn't handle. Arch as guest 0 took three tries that day. It first stopped in GRUB, as The `hv.cfg` file describes. With that fixed, Linux panicked before it started its second processor, with `Attempted to kill the idle task!`. The most likely cause is an early interrupt from the 8259, which Linux took as an exception, as Interrupts explains. With those interrupts held back, it booted on all 20 processors in the next try. The log of that boot fits the explanation: when Linux initialized the 8259, the timer's and the keyboard's IRQs were waiting (IRR 03h), and the firmware had left LINT0 open to them (700h). `hvctl switch` then booted Linux as guest 1 and came back, in 37.6 µs. It isn't known why Windows didn't run into the 8259 problem.
+  - **Isolation.** Guest 1's accesses to the VMM's memory, guest 0's RAM, the IOAPIC, the HPET, the VT-d registers and the log ring got #GP. The first config register read as all ones, through ECAM and through the ports, and Linux found no PCI function. Linux powered off, reset itself in three ways and triple-faulted, and guest 0 went on each time. `hvctl switch 3` came back by itself while guest 1 was still running. Linux with `reboot=b` or `reboot=e` jumps to a BIOS, which guest 1 doesn't have, and can hang. Its default reset works.
+  - **Not tested.** The HPET's messages, because QEMU's HPET bypasses its IOMMU. The effect of CR0.CD across a switch, because KVM loads it from the VMCS and hardware doesn't. MSR MEMORY_CTRL and LBR_CTL, which KVM doesn't have. An 8259 interrupt that arrives while the guest is frozen or has interrupts off, because QEMU passes one on only while interrupts are on.
 - **M6, devices for guest 1.** Scope: Arch's NVMe, iGPU, Ethernet and USB card passed through; one IOMMU domain per guest; queued interrupts for the frozen guest. In the exit test, the Arch desktop on monitor 2 keeps working through switches under disk and network load.
 - **M7, dGPU handoff v1.** Scope: agent-driven PCI remove and rescan, secondary bus reset, config restore, shadowed root port. In the exit test, a CUDA job on Arch and a game on Windows make 50 round trips with no reboot.
 
@@ -376,14 +422,22 @@ Each gate leaves something usable on its own: a hardware report, a one-OS hyperv
 Test each milestone in up to four places, in this order: host unit tests for pure logic, QEMU with KVM for fast iteration, Bochs for exact VM-entry diagnostics, then the real machine.
 
 - **Host unit tests.** Hardware-independent code, such as parsers, allocators and page-table builders, compiles into `tests/` with the system compiler. `make test` runs it under ASan and UBSan.
-- **QEMU with KVM, nested.** Run with `-enable-kvm -cpu host` and check `/sys/module/kvm_intel/parameters/nested`. Since M4 every boot needs a DMAR, so add `-device intel-iommu,intremap=on` with `-machine q35,kernel-irqchip=split`. QEMU's software CPU, TCG, has no VMX at all.
+- **QEMU with KVM, nested.** Run with `-enable-kvm -cpu host` and check `/sys/module/kvm_intel/parameters/nested`. Since M4 every boot needs a DMAR, so add `-device intel-iommu,intremap=on` with `-machine q35,kernel-irqchip=split`. QEMU's software CPU, TCG, has no VMX at all. The split irqchip, which interrupt remapping needs, treats the 8259 differently from hardware. QEMU passes on its interrupts only while the running guest has interrupts on. KVM also loses one that arrives while a nested VM entry is pending, so a Linux with `noapic` or `nolapic` can hang under the VMM in QEMU.
 - **Bochs.** It emulates VMX, including EPT, and says which VM-entry check failed. That makes it the fastest way to find the cause of "VM entry failed: invalid guest state".
 - **An in-tree entry checker.** `src/vmx/entry_check.[ch]` walks the SDM's control, host-state and guest-state checks over the current VMCS and names the first one that fails, with its SDM section, field and value. The VMM runs it before each VMLAUNCH and prints a failure as a warning, and again when VM entry fails. A control it has no rules for counts as a failure, so nothing passes unchecked. It is host-tested against the target's and nested KVM's capability MSRs.
 - **Real machine.** Boot `hvboot.efi` from a USB stick first, so a broken VMM never blocks a normal boot.
-- **Debug output.** The target board has no COM header, so on the target serial output reaches nobody. It still works in QEMU. hvboot and the kernel also write every serial byte to a log ring in RAM. Another PC reads the ring live over PCIe DMA, with a PCILeech FPGA in a free slot and `tools/hvlog_tail.py`. The FPGA's firmware presents it as an NVMe drive, at `07:00.0` on the target, so don't pick a guest's drive by PCI class. hvboot's `LogPrint()` sends each message to serial, the ring and the screen. hvboot no longer calls `ExitBootServices()`, so its messages stay on screen, and the kernel does not draw. Once hvboot runs as guest 0 its messages go to serial and the screen only. Reading the ring needs nothing from the target's CPUs, but it does need VT-d to let the reads through. The VMM maps the ring read-only for the card that `LOG_READER` names, as Devices and VT-d describes. If the reader stops at the `[vtd]` lines and the log shows its reads as blocked DMA, `LOG_READER` names another address. Until you fix that, leave the reader running and reset the target. The reset turns VT-d off, and the reader then prints what it missed, as long as it gets a read in before the VMM starts again. There are two fallbacks: the board's undocumented `COM_DEBUG` header may carry COM1's TX line, and the xHCI Debug Capability works over a USB 3 A-to-A debug cable.
-- **Where a hung target is.** `hvlog_tail.py --nmi` sends the target's boot processor an NMI as an MSI write. Once the kernel has loaded its IDT, its NMI handler prints the exception report, with RIP and the registers, to serial and so to the ring, then halts. Once the boot processor runs guest 0, the VMM no longer sees such an NMI, since NMIs do not exit. The guest's handler takes it, unless it lands while the VMM handles an exit. Before the kernel loads its IDT, the firmware's own handler takes the NMI, writes nothing to the ring and can stop the boot. Reproduce firmware bugs in QEMU instead, with an OVMF built for the Microsoft ABI like vendor firmware. Boot and bring-up explains why.
+- **Debug output.** The target board has no COM header, so on the target serial output reaches nobody. It still works in QEMU. hvboot and the kernel also write every serial byte to a log ring in RAM. Another PC reads the ring live over PCIe DMA, with a PCILeech FPGA in a free slot and `tools/hvlog_tail.py`. The FPGA's firmware presents it as an NVMe drive, at `07:00.0` on the target, so don't pick a guest's drive by PCI class. hvboot's `LogPrint()` sends each message to serial, the ring and the screen. hvboot no longer calls `ExitBootServices()`, so its messages stay on screen, and the kernel does not draw. Once hvboot runs as guest 0 it no longer writes to the ring itself. The ring still gets its messages, as part of guest 0's console below. Reading the ring needs nothing from the target's CPUs, but it does need VT-d to let the reads through. The VMM maps the ring read-only for the card that `LOG_READER` names, as Devices and VT-d describes. If the reader stops at the `[vtd]` lines and the log shows its reads as blocked DMA, `LOG_READER` names another address. Until you fix that, leave the reader running and reset the target. The reset turns VT-d off, and the reader then prints what it missed, as long as it gets a read in before the VMM starts again. There are two fallbacks: the board's undocumented `COM_DEBUG` header may carry COM1's TX line, and the xHCI Debug Capability works over a USB 3 A-to-A debug cable.
+- **Where a hung target is.** `hvlog_tail.py --nmi` sends the target's boot processor an NMI as an MSI write. Once the kernel has loaded its IDT, its NMI handler prints the exception report, with RIP and the registers, to serial and so to the ring, then halts. Once the kernel turns on interrupt remapping, `--nmi` no longer works, because VT-d blocks an MSI that names no remapping entry. Such an attempt shows up in the log as a blocked interrupt. Before the kernel loads its IDT, the firmware's own handler takes the NMI, writes nothing to the ring and can stop the boot. Reproduce firmware bugs in QEMU instead, with an OVMF built for the Microsoft ABI like vendor firmware. Boot and bring-up explains why.
+- **Where a hung guest 0 is.** A boot that stops in the firmware, in GRUB or early in Linux leaves no log of its own. So until guest 0 starts its second processor, the boot processor logs a `[watch]` report every 5 s, and after five minutes every 60 s, because a boot menu may just be open. A normal boot prints a few of them. `src/guest/watch.c` writes them.
+  - A report gives RIP, RSP, CR0, CR3 and RFLAGS, the exits since the last report with the most frequent reason, the SMIs since then, and the interrupt vectors in service and requested. If processors haven't taken an INIT, SIPI or NMI that guest 0 sent them, it says how many. Then come 16 bytes of code on each side of RIP, and the stack's return addresses, some of which can be left over from earlier calls. The VMM reads only RAM for this, never a device register.
+  - A Linux that panicked before its screen works looks like a hang too. RIP is then in `delay_tsc`, called from `vpanic`, and the next return addresses show which `panic()` call it was.
+  - To name the code, search for its bytes in the firmware image, in GRUB's modules or in the kernel. KASLR moves Linux by multiples of 2 MiB, so the low 21 bits of an address match `System.map`.
+  - Another processor checks every 10 s that the boot processor still exits to the VMM, and logs it if not. The line says whether the boot processor is in the VMM, and at which address, or else in guest 0 or in SMM.
+  - If both kinds of lines stop and no `INIT-SIPI` line follows, no processor runs the VMM anymore. An SMI handler that hangs looks like this, because an SMI takes every processor.
 - **Crash log that survives reset.** hvboot reserves the ring, 1 MiB of text at physical 8 GiB when it can, and passes it in `boot_info` v3. The kernel attaches to the ring and appends to it, in `src/log/hvlog.[ch]`. When hvboot finds an intact ring at boot, it keeps the text and marks in the header where the new boot starts. `hvlog_tail.py --prev` then reads the previous run's tail. The VMM does not yet print that tail before anything else.
-- **Fatal exits.** On an unexpected exit, dump the exit reason, the qualification, the guest RIP, CR3 and the instruction bytes to serial, then halt every core with an NMI. M3 dumps the exit reason, the qualification, the guest's RIP, RSP, RFLAGS, CR0, CR3, CR4, EFER and CS, then halts only the core that took the exit.
+- **Fatal exits.** On an unexpected exit, dump the exit reason, the qualification, the guest RIP, CR3 and the instruction bytes to serial, then halt every core with an NMI. Today the VMM dumps the exit reason, the qualification, the guest's RIP, RSP, RFLAGS, CR0, CR3, CR4, EFER and CS. If the guest was guest 0, it then halts only the core that took the exit. If it was guest 1, it stops guest 1 and switches to guest 0.
+- **Guest 0's console.** COM1 stays guest 0's, but the VMM copies each line that guest 0 sends there into the log ring, with a `[guest0]` prefix. To see Linux's messages from its first moments on, press `e` in GRUB and add `earlyprintk=serial,ttyS0,115200,keep` to the `linux` line. A Linux that hangs or panics before its screen works then still leaves its messages.
+- **Guest 1's console.** Linux's COM1 output goes to serial and the log ring with a `[guest1]` prefix on each line. The VMM's UART model only sends. Put `console=ttyS0` on `linux.cmdline` to see it.
 - **Regression runs.** Script a switch stress test of 1,000 switches with disk, network and GPU load in both guests. Also script a GPU round-trip test. Run both after every change to the world switch or interrupt code.
 
 For M3 to M5, use Arch as guest 0 through GRUB before trying Windows. A Linux guest 0 gives dmesg and a serial console while the CPU and memory code is still unstable.
@@ -394,8 +448,8 @@ The biggest risk is interrupt virtualization. It is the largest body of code her
 
 | Risk | Why it hurts | Mitigation |
 | --- | --- | --- |
-| Interrupt virtualization: virtual APIC, IOAPIC, MSI and MSI-X rewriting | Most code, hardest to debug | Build it with Arch as guest 0 first; log every remapping-table write |
-| VT-d posted interrupts missing on this client chipset, as the open questions confirm for the target | Device interrupts exit to the VMM before delivery | Remap to VMM vectors and post in software; measure the cost |
+| Interrupt virtualization: virtual APIC, IOAPIC, MSI and MSI-X rewriting | Most code, hardest to debug | Built with Arch as guest 0 in QEMU first. Boot Arch on the target before Windows, and read the log for `denied` and `blocked` lines |
+| VT-d posted interrupts missing on this client chipset, as the open questions confirm for the target | Device interrupts exit to the VMM before delivery | M5 remaps them to VMM vectors and requests them in software. The cost on the target is not measured |
 | Windows reacts badly to the dGPU disappearing | v1 handoff fails | Fall back to v2 hot-plug; as a last resort, lend only at boot |
 | Intel VMD gets turned back on in firmware setup | Every NVMe drive then sits behind it, and their DMA carries VMD's requester ID, `00:0e.0`. VT-d picks a domain by that ID, so it can't separate the Windows drive from the Arch drive. Their config space goes through VMD's BAR, which the ECAM filter doesn't see | Keep it off. It is off since 2026-12-24, and Arch and Windows both boot under the VMM without it. A Windows that was booting through VMD stops with 0x7B, INACCESSIBLE_BOOT_DEVICE, until its own NVMe driver loads at boot |
 | Firmware AML or SMM handlers assume one OS | Rare, hard-to-reproduce platform glitches | Linux never runs firmware AML; keep platform devices with Windows |
@@ -411,6 +465,7 @@ Open questions to answer on the target machine, most with one command under Arch
 - [x] What does an exit on every xAPIC access cost on the target? About 1.7 to 2.0 µs more per IPI than M3's x2APIC trap. On 2026-12-23, with the debug build, the `membarrier()` round trip that the next question describes took a median of 2.72 µs to CPU 1, 2.57 µs to CPU 2 and 2.85 µs to CPU 16. Part of that is xAPIC mode itself, which has not been timed without the VMM. The release build is not measured.
 - [x] Does the target's firmware use VT-d itself while it boots? No. On 2026-12-23 GSTS read 0 in both units when the VMM found them.
 - [x] What does the exit on every ICR write cost on the target? About 0.2 µs per IPI with the debug build. On 2026-12-21, a `membarrier()` round trip from CPU 0 under the VMM took a median of 0.85 µs to CPU 1, 0.89 µs to CPU 2 and 0.88 µs to CPU 16. Without the VMM, on 2026-12-20, it took 0.62, 0.68 and 0.69 µs. The release build is not measured.
+- [ ] Can guest 0's performance counters write a PEBS record while the CPU runs the VMM? A VM exit doesn't stop them, and the record goes to a guest address that the VMM's page tables don't map, which would halt the machine. This has been possible since M3 and has not been tried. Find out before using `perf` or another profiler in guest 0.
 - [ ] How much RAM is installed, and how should it split between the two OSes?
 - [ ] How many USB controllers are there, and how many free PCIe slots for add-in cards?
 - [x] What do the IOMMU groups look like? Linux without the VMM, on 2026-12-24 with Intel VMD off, gave the iGPU, each NVMe drive and the PCILeech card a group of its own, and put the dGPU's two functions in another. With VMD on, every drive shared VMD's group, which the risk table describes.
