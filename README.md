@@ -22,19 +22,22 @@ design, with the goals, non-goals, invariants, risks and milestone plan.
 ## Status
 
 The project is early-stage and **not yet usable as a hypervisor**. It runs one guest and
-has no VT-d, world switch or device passthrough yet. The kernel boots from the UEFI
+has no world switch or device passthrough yet. The kernel boots from the UEFI
 loader, programs the UART, loads the boot CPU's own GDT, TSS and IST stacks, and
 installs the IDT. It brings up the frame allocator, page tables and heap over the
 loader-reserved memory pool. It reads the ACPI MADT, FADT, MCFG and DMAR, prepares a
 per-CPU area for every processor, and reports the CPU's VMX capabilities over serial.
 The loader keeps boot services running and enters the kernel on every processor through
 MP Services. Each processor runs VMXON and resumes the loader as guest 0 under an
-identity EPT that leaves out the VMM's memory. The VMM traps the IPIs an OS sends in
-x2APIC mode and emulates INIT and SIPI, so the OS starts its processors the usual way.
-The loader then returns to the firmware's boot manager, which boots the next boot option
-as guest 0. M1 to M3 have run on the target machine as well as in QEMU. Arch boots
-through GRUB under the VMM with all 20 CPUs, in QEMU and on the target, and Windows
-boots under it on the target and has run a game for a few hours. The milestone plan and
+identity EPT that leaves out the VMM's memory. VT-d DMA remapping keeps every device out
+of that memory too. The VMM denies and logs any access the guest or a device tries
+there. It traps the IPIs an OS sends and emulates INIT and SIPI, so the OS starts its
+processors the usual way. The loader then returns to the firmware's boot manager, which
+boots the next boot option as guest 0.
+
+M1 to M4 have run on the target machine as well as in QEMU. Arch boots through GRUB with
+all 20 CPUs, in QEMU and on the target. Windows boots on the target, and has run a game
+under M3 for a few hours. VT-d interrupt remapping is part of M5. The milestone plan and
 each milestone's exit test are under Roadmap in the architecture doc.
 
 Done:
@@ -58,6 +61,8 @@ Done:
       with an in-tree VM-entry checker
 - [x] M3's exit test on the target: Arch boots through GRUB on all 20 CPUs under the
       VMM, and Windows boots under it and runs a game
+- [x] VT-d DMA remapping on every unit, a hidden DMAR, and logged denials of CPU and
+      device access to the VMM's memory, in M4
 - [x] Host unit tests for the allocator, page tables, heap, HHDM, IDT, log ring, VMX
       decoder, VM-entry checker, processor start-up, CPUID and CR0 emulation, MTRRs,
       EPT builder, XCR0 rules and ACPI parsers, with all four ACPI parsers also checked
@@ -65,7 +70,7 @@ Done:
 
 Next:
 
-- [ ] VT-d, world switch and dGPU handoff, in M4 to M7
+- [ ] World switch, VT-d interrupt remapping and dGPU handoff, in M5 to M7
 - [ ] An optional GOP framebuffer console
 
 ## Requirements
@@ -154,8 +159,9 @@ qemu-system-x86_64 \
 Hardware-independent logic is in files that include no asm and touch no hardware, so
 the host build compiles it directly with the system compiler and libc. That covers the
 allocators, the page-table and HHDM helpers, IDT policy, the VMX capability decoder, the
-ACPI table walk, and the MADT, FADT, MCFG and DMAR parsers. `make test` builds the
-suites in `tests/` and runs them under ASan and UBSan via ctest:
+ACPI table walk, the MADT, FADT, MCFG and DMAR parsers, the VT-d tables and fault
+records, and the xAPIC instruction decoder. `make test` builds the suites in `tests/`
+and runs them under ASan and UBSan via ctest:
 
 ```
 make test
@@ -184,8 +190,9 @@ The `asan` kernel preset links a small in-kernel sanitizer runtime, in
 - **RAM log ring.** The loader and the kernel also append every log byte to a ring that
   the loader reserves in RAM. The kernel side is `src/log/hvlog.[ch]`. A second machine
   reads the ring live over PCIe DMA with a PCILeech FPGA and `tools/hvlog_tail.py`,
-  which needs `leechcorepyc`. Reading the ring needs nothing from the hung machine, so
-  the log is still readable after a hang. `--prev` includes the previous run's tail.
+  which needs `leechcorepyc`. Once the VMM turns VT-d on, it blocks those reads until the
+  next reset. Leave the reader running over the reset, and it prints what it missed.
+  `--prev` includes the previous run's tail.
   `--nmi` makes a hung kernel print its exception report, with RIP and the registers,
   into the ring before it halts. Once the boot processor runs guest 0, the NMI goes to
   the guest instead, since NMIs don't exit.
@@ -211,7 +218,8 @@ src/                  the VMM, today the kernel that becomes it, in C23 and NASM
   X64/*.asm           GDT/TSS loading, EFER check
   arch/               IDT, exception reports, per-CPU areas, CPUID/MSR/MMU wrappers, MTRRs, reset
   acpi/               ACPI table walk; MADT, FADT, MCFG and DMAR parsers
-  mm/                 frame allocator, page tables, heap, HHDM, PMM
+  mm/                 frame allocator, page tables, heap, HHDM, PMM, ranges hidden from guest 0
+  vtd/                VT-d DMA remapping and the log of blocked DMA
   vmx/                VMX capabilities, VMXON, guest 0's VMCS and EPT, exit handlers, entry checker
   log/                RAM log ring, a debug log that survives crashes
   sanitizers/         in-kernel KASAN and UBSan runtime, asan preset only
