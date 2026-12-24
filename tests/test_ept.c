@@ -384,6 +384,79 @@ static void test_refuses(void) {
     CHECK_PAGE(&ept, (1ull << 47) - 1, GiB, MTRR_TYPE_WB);
 }
 
+static void test_set_trapped(void) {
+    const mtrr_state_t mtrr = desktop_mtrrs();
+    const uint64_t limit = 8 * GiB;
+    pagetable_t ept = new_ept(PAGE_SIZE_1G);
+    CHECK_EQ(ept_map_identity(&ept, &mtrr, limit, &NO_HOLES), KSTATUS_SUCCESS);
+    const uint64_t page = 6 * GiB + 0x345000; // inside a 1 GiB page
+    uint8_t type, before;
+    CHECK_EQ(page_at(&ept, page, &before), PAGE_SIZE_1G);
+    uint64_t used = pool_used;
+
+    // Letting go of what was never trapped changes nothing.
+    CHECK_EQ(ept_set_trapped(&ept, page, false), KSTATUS_SUCCESS);
+    CHECK_EQ(pool_used, used);
+
+    CHECK_EQ(ept_set_trapped(&ept, page, true), KSTATUS_SUCCESS);
+    CHECK_EQ(pool_used, used + 2);
+    check_unmapped(&ept, page);
+    CHECK_EQ(page_at(&ept, page - PAGE_SIZE, &type), PAGE_SIZE);
+    CHECK_EQ(type, before);
+    CHECK_EQ(page_at(&ept, page + PAGE_SIZE, &type), PAGE_SIZE);
+    CHECK_EQ(page_at(&ept, 6 * GiB + 0x600000, &type), PAGE_SIZE_2M);
+    CHECK_EQ(type, before);
+
+    CHECK_EQ(ept_set_trapped(&ept, page, true), KSTATUS_SUCCESS);
+    CHECK_EQ(ept_set_trapped(&ept, page, false), KSTATUS_SUCCESS);
+    CHECK_EQ(pool_used, used + 2);
+    CHECK_EQ(page_at(&ept, page, &type), PAGE_SIZE);
+    CHECK_EQ(type, before);
+    // Every address still maps to itself.
+    check_identity(&ept, limit, &NO_HOLES);
+
+    // A hole stays one.
+    const phys_holes_t hole = {1, {{page, PAGE_SIZE}}};
+    ept = new_ept(PAGE_SIZE_1G);
+    CHECK_EQ(ept_map_identity(&ept, &mtrr, limit, &hole), KSTATUS_SUCCESS);
+    CHECK_EQ(ept_set_trapped(&ept, page, false), KSTATUS_NOT_FOUND);
+    CHECK_EQ(ept_set_trapped(&ept, page, true), KSTATUS_NOT_FOUND);
+    check_unmapped(&ept, page);
+    CHECK_EQ(ept_set_trapped(&ept, limit, true), KSTATUS_NOT_FOUND);
+}
+
+static void test_is_ram(void) {
+    const mtrr_state_t mtrr = desktop_mtrrs();
+    const uint64_t limit = 8 * GiB;
+    const uint64_t hole = 5 * GiB + 0x2000;
+    const phys_holes_t holes = {1, {{hole, PAGE_SIZE}}};
+    static const uint64_t page_sizes[] = {PAGE_SIZE_1G, PAGE_SIZE_2M};
+    for (size_t i = 0; i < sizeof page_sizes / sizeof *page_sizes; i++) {
+        pagetable_t ept = new_ept(page_sizes[i]);
+        CHECK_EQ(ept_map_identity(&ept, &mtrr, limit, &holes), KSTATUS_SUCCESS);
+        // Low RAM, and RAM in small and large pages.
+        CHECK(ept_is_ram(&ept, 0));
+        CHECK(ept_is_ram(&ept, 0x9F000));
+        CHECK(ept_is_ram(&ept, 0x7F7FF000));
+        CHECK(ept_is_ram(&ept, 0x80000000));
+        CHECK(ept_is_ram(&ept, 3 * GiB - PAGE_SIZE));
+        CHECK(ept_is_ram(&ept, 6 * GiB + 0x345000));
+        // The VGA window, a ROM, stolen memory, and the local APIC in the PCI hole.
+        CHECK(!ept_is_ram(&ept, 0xA0000));
+        CHECK(!ept_is_ram(&ept, 0xF0000));
+        CHECK(!ept_is_ram(&ept, 0x7F800000));
+        CHECK(!ept_is_ram(&ept, 3 * GiB));
+        CHECK(!ept_is_ram(&ept, 0xFEE00000));
+        // What the guest can't reach.
+        CHECK(!ept_is_ram(&ept, hole));
+        CHECK(ept_is_ram(&ept, hole + PAGE_SIZE));
+        CHECK(!ept_is_ram(&ept, limit));
+        CHECK_EQ(ept_set_trapped(&ept, 6 * GiB, true), KSTATUS_SUCCESS);
+        CHECK(!ept_is_ram(&ept, 6 * GiB));
+        CHECK(ept_is_ram(&ept, 6 * GiB + PAGE_SIZE));
+    }
+}
+
 // Bits 2:0 are the memory type (6, WB), 5:3 the walk length minus one, and 6 the
 // accessed and dirty flags (off). SDM Vol. 3C, "Extended-Page-Table Pointer (EPTP)"
 static void test_ept_pointer(void) {
@@ -399,6 +472,8 @@ int main(void) {
     test_mtrrs_disabled();
     test_holes_at_the_edges();
     test_refuses();
+    test_set_trapped();
+    test_is_ram();
     test_ept_pointer();
     return test_result();
 }
