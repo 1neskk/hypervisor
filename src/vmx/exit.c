@@ -244,6 +244,7 @@ static void start_processors(uint64_t icr, icr_kind_t kind) {
             // firmware starts the APs for hvboot this way.
             send = true;
         } else if (kind == ICR_INIT) {
+            __atomic_store_n(&cpu->init_x2apic, apic_in_x2apic_mode(), __ATOMIC_RELAXED);
             __atomic_store_n(&cpu->init_tsc, rdtsc(), __ATOMIC_RELAXED);
             send = startup_post_init(&cpu->startup);
         } else {
@@ -405,7 +406,7 @@ static void exit_init(guest_regs_t *regs) {
         start_vcpu(regs, vector);
         console_lock();
         put_start(vector);
-        puts(". The INIT took ");
+        puts(__atomic_load_n(&cpu->init_x2apic, __ATOMIC_RELAXED) ? ". The x2APIC INIT took " : ". The xAPIC INIT took ");
         putdec(arrived - __atomic_load_n(&cpu->init_tsc, __ATOMIC_RELAXED));
         puts(" TSC ticks to arrive.\n");
         console_unlock();

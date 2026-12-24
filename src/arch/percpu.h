@@ -37,8 +37,10 @@ typedef struct percpu {
     bool nmi_pending;
     // Between a guest's INIT and SIPI. Other CPUs write it through vmx/startup.h.
     startup_t startup;
-    // When a sender last posted an INIT here, for the start-up report.
+    // When a sender last posted an INIT here and its APIC's mode, for the start-up
+    // report.
     uint64_t init_tsc;
+    bool init_x2apic;
     // The guest RIP an AP launched at, until its first VM exit, and 0 otherwise.
     // See send_init_probe() in vmm.c.
     uint64_t probe_rip;
