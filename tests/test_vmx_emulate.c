@@ -21,7 +21,7 @@ static void check_regs(cpuid_regs_t actual, cpuid_regs_t expected) {
 static void test_cpuid_features(void) {
     // Neither VMX nor SMX shows, and nothing else is hidden.
     cpuid_regs_t expected = all_ones;
-    expected.ecx = ~(CPUID_FEATURES_ECX_VMX | CPUID_FEATURES_ECX_SMX);
+    expected.ecx = ~(CPUID_FEATURES_ECX_VMX | CPUID_FEATURES_ECX_SMX | CPUID_FEATURES_ECX_X2APIC);
     check_regs(guest_cpuid(CPUID_LEAF_FEATURES, 0, CR4_OSXSAVE, all_ones), expected);
 
     // OSXSAVE is the guest's CR4 bit, whatever the CPU says under the VMM's.

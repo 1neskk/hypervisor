@@ -84,6 +84,11 @@ static inline void puthex(uint64_t v) {
         putc("0123456789ABCDEF"[(v >> i) & 0xF]);
 }
 
+static inline void puthex_byte(uint8_t v) {
+    putc("0123456789ABCDEF"[v >> 4]);
+    putc("0123456789ABCDEF"[v & 0xF]);
+}
+
 static inline void putdec(uint64_t v) {
     char digits[20];
     int n = 0;

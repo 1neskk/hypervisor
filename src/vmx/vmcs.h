@@ -102,6 +102,7 @@
 #define VMCS_GUEST_GS_SEL     0x0000080Au
 #define VMCS_GUEST_LDTR_SEL   0x0000080Cu
 #define VMCS_GUEST_TR_SEL     0x0000080Eu
+#define VMCS_GUEST_INTR_STATUS 0x00000810u // the virtual vectors requested (bits 7:0) and in service (15:8)
 #define VMCS_HOST_ES_SEL      0x00000C00u
 #define VMCS_HOST_CS_SEL      0x00000C02u
 #define VMCS_HOST_SS_SEL      0x00000C04u
@@ -123,6 +124,7 @@
 #define VMCS_APIC_ACCESS_ADDR     0x00002014u
 #define VMCS_POSTED_INTR_DESC     0x00002016u
 #define VMCS_EPT_POINTER          0x0000201Au
+#define VMCS_EOI_EXIT_BITMAP(n)   (0x0000201Cu + 2 * (n)) // vectors 64n to 64n + 63, n below 4
 #define VMCS_XSS_EXITING_BITMAP   0x0000202Cu
 #define VMCS_PROC_CONTROLS3       0x00002034u
 #define VMCS_GUEST_PHYS_ADDR      0x00002400u // of an EPT violation or misconfiguration
@@ -409,6 +411,21 @@
 #define VMX_EPT_QUAL_EXECUTABLE     (1ull << 5)
 #define VMX_EPT_QUAL_LINEAR_VALID   (1ull << 7) // the guest-linear address field is valid
 #define VMX_EPT_QUAL_TRANSLATED     (1ull << 8) // with bit 7: the access was to the linear address, not to a guest page table
+
+// SDM Vol. 3C, "Exit Qualification for I/O Instructions"
+#define VMX_IO_QUAL_SIZE_MASK  7ull // the size minus 1
+#define VMX_IO_QUAL_IN         (1ull << 3)
+#define VMX_IO_QUAL_STRING     (1ull << 4)
+#define VMX_IO_QUAL_PORT_SHIFT 16
+
+// The offset alone is the qualification of an APIC-write exit too.
+// SDM Vol. 3C, "Exit Qualification for APIC-Access VM Exits from Linear Accesses
+// and Guest-Physical Accesses"
+#define VMX_APIC_QUAL_OFFSET_MASK 0x0FFFull
+#define VMX_APIC_QUAL_TYPE_SHIFT  12
+#define VMX_APIC_QUAL_TYPE_MASK   0xF000ull
+#define VMX_APIC_ACCESS_READ      0u // a data read by an instruction
+#define VMX_APIC_ACCESS_WRITE     1u
 
 // SDM Vol. 3C, "VM-Instruction Error Numbers"
 #define VMX_ERROR_VMCALL_IN_ROOT              1u

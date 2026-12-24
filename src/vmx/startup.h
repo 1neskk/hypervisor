@@ -4,57 +4,35 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-// A SIPI is lost unless its target already waits for one, so the VMM traps ICR
-// writes and passes the vector through startup_t, with INIT as a doorbell.
-// docs/architecture.md, "Exits the VMM handles"; SDM Vol. 3C, "Other Causes of VM Exits"
+// INITs, SIPIs and NMIs that one vCPU sends another, through memory. The target takes
+// them before it enters the guest again. No physical INIT or SIPI is involved, so none
+// can arrive too early and get lost.
 
-// What a guest's write to the x2APIC ICR asks for.
-typedef enum {
-    ICR_OTHER,         // not about starting a processor, or a value the CPU refuses
-    ICR_INIT,
-    ICR_INIT_DEASSERT, // does nothing on this CPU
-    ICR_SIPI,
-} icr_kind_t;
-
-icr_kind_t icr_kind(uint64_t icr);
-
-// Whether an INIT or SIPI in icr, sent by sender_id, reaches apic_id.
-bool icr_targets(uint64_t icr, uint32_t sender_id, uint32_t apic_id);
-
-// Senders and the processor itself change it at the same time, only through the
-// functions below. All zeros is a processor that runs or has not launched yet.
+// Written by every processor, so only through these functions. 0 means nothing.
 typedef struct {
-    uint32_t state;
-} startup_t;
+    uint32_t word;
+} vcpu_events_t;
 
-// The next INIT exit is one the processor sent itself (send_init_probe() in
-// vmm.c). Called before it launches.
-void startup_expect_probe(startup_t *startup);
+typedef struct {
+    bool    init;
+    bool    sipi; // comes after the INIT if both are set
+    uint8_t vector; // the SIPI's
+    bool    nmi;
+} vcpu_events_taken_t;
 
-// True: send the INIT, as the doorbell. False: the processor is already in the
-// CPU's wait-for-SIPI state, which blocks INIT.
-bool startup_post_init(startup_t *startup);
+// Drops an earlier SIPI or NMI that the target hasn't taken yet, as INIT resets it.
+void events_post_init(vcpu_events_t *events);
 
-// True: only a real SIPI can start this processor, so send one. False: it gets
-// the vector from here, or isn't waiting for a SIPI and ignores it.
-bool startup_post_sipi(startup_t *startup, uint8_t vector);
+// A second SIPI before the target took the first is dropped, as on hardware,
+// where the first one starts the processor.
+void events_post_sipi(vcpu_events_t *events, uint8_t vector);
 
-// The VMM is about to stop trapping xAPIC senders, so the next INIT exit has to
-// count, and a SIPI that hasn't been posted yet will be a real one.
-void startup_untrap(startup_t *startup);
+void events_post_nmi(vcpu_events_t *events);
 
-// What the processor does about an INIT exit.
-typedef enum {
-    STARTUP_RESUME, // the INIT was the probe, or a doorbell already answered
-    STARTUP_WAIT,   // ask again: the vector isn't here yet
-    STARTUP_START,  // start at the vector
-    STARTUP_PARK,   // enter the CPU's wait-for-SIPI state: the sender's SIPI is a real one
-} startup_step_t;
+static inline bool events_pending(const vcpu_events_t *events) {
+    return __atomic_load_n(&events->word, __ATOMIC_ACQUIRE) != 0;
+}
 
-// Writes *vector only for STARTUP_START.
-startup_step_t startup_on_init_exit(startup_t *startup, uint8_t *vector);
-
-// The processor left the CPU's wait-for-SIPI state through a SIPI exit.
-void startup_on_sipi_exit(startup_t *startup);
+vcpu_events_taken_t events_take(vcpu_events_t *events);
 
 #endif // VMX_STARTUP_H

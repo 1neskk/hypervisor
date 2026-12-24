@@ -20,6 +20,13 @@ typedef struct {
 
 _Static_assert(sizeof(guest_regs_t) == 128, "exit_entry.asm pushes 16 registers");
 
+// For the running vCPU. RSP is in the VMCS and the others in regs.
+uint64_t guest_gpr(const guest_regs_t *regs, uint32_t gpr);
+void set_guest_gpr(guest_regs_t *regs, uint32_t gpr, uint64_t value);
+
+// Moves the guest's RIP past the instruction it emulated.
+void skip_bytes(uint64_t length);
+
 // VMCS_HOST_RIP, where every VM exit starts. In exit_entry.asm.
 void vmx_exit_entry(void);
 

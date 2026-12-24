@@ -2,16 +2,24 @@
 #include <stddef.h>
 #include "kernel.h"
 #include "acpi/acpi.h"
+#include "arch/clock.h"
 #include "arch/cpuid.h"
 #include "arch/exception.h"
 #include "arch/mmu.h"
 #include "arch/percpu.h"
+#include "guest/hpet.h"
+#include "guest/ioapic.h"
+#include "guest/irq.h"
+#include "guest/ports.h"
 #include "log/hvlog.h"
+#include "mm/device.h"
 #include "mm/hhdm.h"
 #include "mm/heap.h"
 #include "mm/holes.h"
 #include "mm/pagetable.h"
 #include "mm/pmm.h"
+#include "pci/config.h"
+#include "pci/filter.h"
 #include "vmx/vmm.h"
 #include "vtd/vtd.h"
 #include "serial.h"
@@ -22,6 +30,7 @@ static kstatus_t init_pagetables(boot_info_t *boot_info);
 static kstatus_t pagetable_self_test(void);
 static kstatus_t init_heap(void);
 static kstatus_t collect_holes(const boot_info_t *boot_info, const acpi_platform_t *platform, phys_holes_t *holes);
+static kstatus_t init_interrupts(guest_t *guest0, const acpi_platform_t *platform);
 
 static pagetable_t vmm_pt;
 static heap_t vmm_heap;
@@ -144,6 +153,11 @@ kstatus_t kernel_init(boot_info_t *boot_info, uint64_t rsp, uint64_t cr3) {
         return status;
     }
 
+    status = pci_config_init(acpi_platform());
+    if (kstatus_failed(status)) {
+        return status;
+    }
+
     phys_holes_t holes = {0};
     status = collect_holes(boot_info, acpi_platform(), &holes);
     if (kstatus_failed(status)) {
@@ -154,14 +168,19 @@ kstatus_t kernel_init(boot_info_t *boot_info, uint64_t rsp, uint64_t cr3) {
     if (kstatus_failed(status)) {
         return status;
     }
-    acpi_hide_dmar();
+    acpi_hide_tables();
 
-    status = vmm_init(&holes);
+    status = clock_init(&acpi_platform()->fadt);
     if (kstatus_failed(status)) {
         return status;
     }
 
-    return KSTATUS_SUCCESS;
+    status = vmm_init(&holes, boot_info->apic_access_phys);
+    if (kstatus_failed(status)) {
+        return status;
+    }
+
+    return init_interrupts(vmm_guest0(), acpi_platform());
 }
 
 // The IDT's IST gates need the per-CPU TSS, so percpu comes first. The IDT comes
@@ -177,14 +196,37 @@ kstatus_t kernel_init_ap(void) {
     return KSTATUS_SUCCESS;
 }
 
+// Every device interrupt goes through the VMM from here on. The sources are redone
+// right after the units start to block what isn't remapped.
+static kstatus_t init_interrupts(guest_t *guest0, const acpi_platform_t *platform) {
+    kstatus_t status = irq_init();
+    if (kstatus_succeeded(status)) {
+        status = ports_init(guest0, &platform->fadt);
+    }
+    if (kstatus_succeeded(status)) {
+        status = vtd_remap_interrupts();
+    }
+    if (kstatus_succeeded(status)) {
+        status = ioapic_init(guest0, platform);
+    }
+    if (kstatus_succeeded(status)) {
+        status = hpet_init(guest0, platform);
+    }
+    if (kstatus_succeeded(status)) {
+        status = pci_filter_init(guest0);
+    }
+    return status;
+}
+
 static bool vmm_block(uint32_t type) {
     return type == boot_mem_type_kernel || type == boot_mem_type_page_table || type == boot_mem_type_boot_data
            || type == boot_mem_type_vmm_pool || type == boot_mem_type_log || type == boot_mem_type_apic_access
            || type == boot_mem_type_guest1_ram || type == boot_mem_type_guest1_image;
 }
 
-// Guest 0 owns everything except the blocks hvboot gave the VMM (invariant 6) and
-// the VT-d registers, which could turn the protection off.
+// Guest 0 owns everything except the blocks hvboot gave the VMM and the VT-d
+// registers, which could turn the protection off. It reaches the registers that the
+// VMM emulates or filters only through a VM exit.
 static kstatus_t collect_holes(const boot_info_t *boot_info, const acpi_platform_t *platform, phys_holes_t *holes) {
     const boot_mem_region_t *map = phys_to_virt(boot_info->mem_map);
     kstatus_t status = KSTATUS_SUCCESS;
@@ -198,6 +240,18 @@ static kstatus_t collect_holes(const boot_info_t *boot_info, const acpi_platform
     for (uint32_t i = 0; kstatus_succeeded(status) && i < platform->dmar.unit_count; i++) {
         base = platform->dmar_units[i].reg_phys;
         status = phys_holes_add(holes, base, platform->dmar_units[i].reg_size);
+    }
+    for (uint32_t i = 0; kstatus_succeeded(status) && i < platform->madt.ioapic_count; i++) {
+        base = platform->ioapics[i].phys;
+        status = phys_holes_add(holes, base, PAGE_SIZE);
+    }
+    if (kstatus_succeeded(status) && platform->hpet_phys) {
+        base = platform->hpet_phys;
+        status = phys_holes_add(holes, base, PAGE_SIZE);
+    }
+    if (kstatus_succeeded(status)) {
+        base = pci_ecam()->base_phys;
+        status = phys_holes_add(holes, base, (pci_ecam()->bus_end + 1ull) << ECAM_BUS_SHIFT);
     }
     if (kstatus_failed(status)) {
         puts("[kernel] ERROR: Can't keep guest 0 out of the VMM range at ");
@@ -252,6 +306,7 @@ static kstatus_t init_pagetables(boot_info_t *boot_info) {
     kv("[pt] loading cr3     ", vmm_pt.root_phys);
     write_cr3(vmm_pt.root_phys);
     hhdm_set_end(span);
+    device_map_init(&vmm_pt);
     puts("[pt] page tables installed.\n");
 
     status = pagetable_self_test();

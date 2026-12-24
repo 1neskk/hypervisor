@@ -114,6 +114,13 @@ const vmx_feature_t vmx_features[] = {
     {"external-interrupt exiting",          VMX_FEATURE_PIN,   VMX_PIN_EXTERNAL_INTERRUPT_EXITING, false, true},
     {"acknowledge interrupt on exit",       VMX_FEATURE_EXIT,  VMX_EXIT_ACK_INTERRUPT_ON_EXIT,     false, true},
 
+    // An NMI goes to guest 0, whichever guest it interrupts. A window exit says when
+    // the guest can take one, or an interrupt from the 8259.
+    {"NMI exiting",                         VMX_FEATURE_PIN,   VMX_PIN_NMI_EXITING,                false, true},
+    {"virtual NMIs",                        VMX_FEATURE_PIN,   VMX_PIN_VIRTUAL_NMIS,               false, true},
+    {"interrupt-window exiting",            VMX_FEATURE_PROC,  VMX_PROC_INTERRUPT_WINDOW_EXITING,  false, true},
+    {"NMI-window exiting",                  VMX_FEATURE_PROC,  VMX_PROC_NMI_WINDOW_EXITING,        false, true},
+
     // MSR and port accesses exit only where a bitmap says so, an idle guest
     // halts the real core, and with EPT, CR3 accesses need no exit.
     {"use MSR bitmaps",                     VMX_FEATURE_PROC,  VMX_PROC_MSR_BITMAPS,               false, true},
@@ -149,17 +156,16 @@ const vmx_feature_t vmx_features[] = {
     {"save and load IA32_PAT on exit",      VMX_FEATURE_EXIT,  VMX_EXIT_SAVE_PAT | VMX_EXIT_LOAD_PAT, false, true},
     {"load IA32_PAT on entry",              VMX_FEATURE_ENTRY, VMX_ENTRY_LOAD_PAT,                 false, true},
 
-    // A virtual x2APIC whose deliveries and EOIs don't exit. The fallback is
-    // event injection, with an exit per interrupt and EOI.
-    {"use TPR shadow",                      VMX_FEATURE_PROC,  VMX_PROC_TPR_SHADOW,                false, false},
-    {"virtualize x2APIC mode",              VMX_FEATURE_PROC2, VMX_PROC2_VIRTUALIZE_X2APIC,        false, false},
-    {"APIC-register virtualization",        VMX_FEATURE_PROC2, VMX_PROC2_APIC_REGISTER_VIRT,       false, false},
-    {"virtual-interrupt delivery",          VMX_FEATURE_PROC2, VMX_PROC2_VIRTUAL_INTERRUPT_DELIVERY, false, false},
-    {"process posted interrupts",           VMX_FEATURE_PIN,   VMX_PIN_POSTED_INTERRUPTS,          false, false},
+    // A virtual xAPIC whose accesses, deliveries, IPIs and EOIs mostly don't exit.
+    {"use TPR shadow",                      VMX_FEATURE_PROC,  VMX_PROC_TPR_SHADOW,                false, true},
+    {"virtualize APIC accesses",            VMX_FEATURE_PROC2, VMX_PROC2_VIRTUALIZE_APIC_ACCESSES, false, true},
+    {"APIC-register virtualization",        VMX_FEATURE_PROC2, VMX_PROC2_APIC_REGISTER_VIRT,       false, true},
+    {"virtual-interrupt delivery",          VMX_FEATURE_PROC2, VMX_PROC2_VIRTUAL_INTERRUPT_DELIVERY, false, true},
+    {"process posted interrupts",           VMX_FEATURE_PIN,   VMX_PIN_POSTED_INTERRUPTS,          false, true},
     {"IPI virtualization",                  VMX_FEATURE_PROC3, VMX_PROC3_IPI_VIRTUALIZATION,       false, false},
 
-    // Parks a vCPU until its SIPI. The fallback holds it in the VMM.
-    {"wait-for-SIPI activity state",        VMX_FEATURE_MISC,  VMX_MISC_ACTIVITY_WAIT_FOR_SIPI,    false, false},
+    // Parks a vCPU until its SIPI.
+    {"HLT activity state",                  VMX_FEATURE_MISC,  VMX_MISC_ACTIVITY_HLT,              false, true},
 
     // These raise #UD in the guest unless enabled. Without the control, the
     // CPUID exit has to hide the feature.

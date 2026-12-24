@@ -1,6 +1,7 @@
 #include "acpi/acpi.h"
 #include "acpi/tables.h"
 #include "mm/hhdm.h"
+#include "mm/page.h"
 #include "serial.h"
 
 static acpi_tables_t tables;
@@ -512,6 +513,41 @@ static void report_dmar(void) {
     }
 }
 
+// IA-PC HPET Specification 1.0a, "The ACPI 2.0 HPET Description Table (HPET)"
+#define ACPI_SIG_HPET "HPET"
+typedef struct __attribute__((packed)) {
+    acpi_sdt_header_t header;
+    uint32_t block_id;
+    acpi_gas_t base;
+    uint8_t number;
+    uint16_t min_tick;
+    uint8_t attributes;
+} acpi_hpet_t;
+_Static_assert(sizeof(acpi_hpet_t) == 56, "acpi_hpet_t size");
+
+static kstatus_t read_hpet(void) {
+    const acpi_sdt_header_t *header;
+    kstatus_t status = acpi_table_find(&tables, ACPI_SIG_HPET, 0, &header);
+    if (status == KSTATUS_NOT_FOUND) {
+        return KSTATUS_SUCCESS;
+    }
+    const acpi_hpet_t *hpet = (const acpi_hpet_t *)header;
+    if (kstatus_succeeded(status)
+        && (header->length < sizeof *hpet || hpet->base.space_id != ACPI_GAS_SPACE_SYSTEM_MEMORY
+            || (hpet->base.address & PAGE_MASK) || !hhdm_covers(hpet->base.address, PAGE_SIZE))) {
+        status = KSTATUS_MALFORMED;
+    }
+    if (kstatus_failed(status)) {
+        puts("[acpi] ERROR: The HPET table is unusable: ");
+        put_status(status);
+        return status;
+    }
+    platform.hpet_phys = hpet->base.address;
+    platform.hpet_number = hpet->number;
+    kv("[acpi] HPET at ", platform.hpet_phys);
+    return KSTATUS_SUCCESS;
+}
+
 kstatus_t acpi_init(uint64_t rsdp_phys, heap_t *heap) {
     if (!heap) {
         return KSTATUS_INVALID_ARGUMENT;
@@ -549,6 +585,11 @@ kstatus_t acpi_init(uint64_t rsdp_phys, heap_t *heap) {
     }
     report_mcfg();
 
+    status = read_hpet();
+    if (kstatus_failed(status)) {
+        return status;
+    }
+
     status = read_dmar(heap);
     if (kstatus_failed(status)) {
         return status;
@@ -563,11 +604,20 @@ const acpi_platform_t *acpi_platform(void) {
     return platform_ready ? &platform : nullptr;
 }
 
-// Taking it out of the XSDT would move entries that firmware may still add to. Xen
-// hides it under the same name.
-void acpi_hide_dmar(void) {
-    uint32_t renamed = acpi_tables_rename(&tables, ACPI_SIG_DMAR, "XMAR");
-    puts("[acpi] hid the DMAR from guest 0, tables renamed to XMAR: ");
+static void hide(const char *signature, const char *name) {
+    uint32_t renamed = acpi_tables_rename(&tables, signature, name);
+    puts("[acpi] hid the ");
+    puts(signature);
+    puts(" from guest 0, tables renamed to ");
+    puts(name);
+    puts(": ");
     putdec(renamed);
     puts("\n");
+}
+
+// Taking them out of the XSDT would move entries that firmware may still add to. Xen
+// hides the DMAR under the same name.
+void acpi_hide_tables(void) {
+    hide(ACPI_SIG_DMAR, "XMAR");
+    hide(ACPI_SIG_HPET, "XPET");
 }

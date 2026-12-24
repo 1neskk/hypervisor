@@ -321,7 +321,6 @@ static void test_missing_counts_required_features(void) {
 
     // Optional features don't count.
     caps = full;
-    caps.pinbased.may_be_1 &= ~VMX_PIN_POSTED_INTERRUPTS;
     caps.procbased3 = 0;
     caps.ept_vpid_cap &= ~VMX_EPT_PAGE_1G;
     CHECK_EQ(vmx_caps_missing(&caps), 0);

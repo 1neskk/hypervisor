@@ -71,7 +71,10 @@ add_executable(kernel
   src/mm/pmm.c
   src/mm/pagetable.c
   src/mm/heap.c
+  src/mm/device.c
   src/arch/apic.c
+  src/arch/clock.c
+  src/arch/ioapic.c
   src/arch/idt.c
   src/arch/exception.c
   src/arch/exception_entry.asm
@@ -81,6 +84,14 @@ add_executable(kernel
   src/X64/global_descriptor_table.asm
   src/X64/long_mode.asm
   src/arch/mtrr.c
+  src/guest/hpet.c
+  src/guest/interrupt.c
+  src/guest/ioapic.c
+  src/guest/irq.c
+  src/guest/mmio.c
+  src/guest/ports.c
+  src/guest/trap.c
+  src/guest/vcpu.c
   src/vmx/caps.c
   src/vmx/emulate.c
   src/vmx/entry_check.c
@@ -89,7 +100,11 @@ add_executable(kernel
   src/vmx/exit_entry.asm
   src/vmx/insn.c
   src/vmx/startup.c
+  src/vmx/vapic.c
   src/vmx/vmm.c
+  src/pci/config.c
+  src/pci/filter.c
+  src/pci/msi.c
   src/vtd/remap.c
   src/vtd/vtd.c
 )

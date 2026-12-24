@@ -1,4 +1,5 @@
 #include "arch/exception.h"
+#include "arch/apic.h"
 #include "arch/cr.h"
 #include "arch/idt.h"
 #include "arch/mmu.h"
@@ -35,12 +36,6 @@ static const char *const exception_names[EXCEPTION_VECTORS] = {
     [VECTOR_VE]  = "#VE virtualization exception",
     [VECTOR_CP]  = "#CP control protection",
 };
-
-static inline uint64_t read_cr2(void) {
-    uint64_t value;
-    __asm__ volatile("mov %%cr2, %0" : "=r"(value));
-    return value;
-}
 
 kstatus_t exception_init(uint16_t code_selector) {
     kstatus_t status = idt_build(idt, exception_stubs, code_selector);
@@ -114,11 +109,14 @@ void exception_dispatch(exception_frame_t *frame) {
     uint64_t cr2 = read_cr2();
     uint64_t vector = frame->vector;
 
-    // NMIs aren't intercepted, so one that lands here after launch hit an exit
-    // handler. It belongs to guest 0, and exit.c injects it before resuming.
-    // Before launch, an NMI is a debug request and gets the report below.
+    // After launch every NMI is guest 0's, whether it hit an exit handler or
+    // exit_nmi() replays one that made the guest exit. The next entry of guest 0
+    // injects it. Before launch, an NMI is a debug request and gets the report.
     if (vector == VECTOR_NMI && __atomic_load_n(&this_cpu()->guest_launched, __ATOMIC_RELAXED)) {
         __atomic_store_n(&this_cpu()->nmi_pending, true, __ATOMIC_RELAXED);
+        // The VMM may have made its last check before VM entry already, and this
+        // makes the guest exit again.
+        apic_send_ipi(this_cpu()->apic_id, HOST_VECTOR_KICK);
         return;
     }
 

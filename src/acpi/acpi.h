@@ -18,6 +18,8 @@ typedef struct {
     fadt_info_t fadt;
     uint32_t ecam_count;       // 0 when the firmware published no MCFG
     mcfg_ecam_t *ecam;         // ecam_count entries, null if none
+    uint64_t hpet_phys;        // the HPET's registers, 0 if the firmware lists none
+    uint8_t hpet_number;       // which a DMAR device scope repeats
     dmar_info_t dmar;
     dmar_unit_t *dmar_units;   // dmar.unit_count entries, null if none
     dmar_rmrr_t *dmar_rmrrs;   // dmar.rmrr_count entries, null if none
@@ -31,8 +33,8 @@ kstatus_t acpi_init(uint64_t rsdp_phys, heap_t *heap);
 // Null before acpi_init() has succeeded.
 const acpi_platform_t *acpi_platform(void);
 
-// Renames the DMAR, so guest 0 finds no VT-d units to program. The VMM owns them.
-// Runs once, after vtd_init().
-void acpi_hide_dmar(void);
+// Renames the DMAR, so guest 0 finds no VT-d units to program, and the HPET, which
+// would run on while guest 0 is frozen. Runs once, after vtd_init().
+void acpi_hide_tables(void);
 
 #endif // ACPI_ACPI_H

@@ -1,5 +1,6 @@
 #include <stdbool.h>
 #include "mm/pmm.h"
+#include "lib/spinlock.h"
 #include "mem.h"
 #include "mm/frame_alloc.h"
 #include "mm/hhdm.h"
@@ -7,6 +8,7 @@
 #include "serial.h"
 
 static frame_alloc_t pool;
+static spinlock_t pool_lock;
 
 static bool pool_in_map(const boot_info_t *boot_info) {
     const boot_mem_region_t *map = phys_to_virt(boot_info->mem_map);
@@ -45,7 +47,9 @@ kstatus_t pmm_init(const boot_info_t *boot_info) {
 }
 
 kstatus_t pmm_alloc(uint64_t count, uint64_t align, uint64_t *phys_out) {
+    spin_lock(&pool_lock);
     kstatus_t status = frame_alloc(&pool, count, align, phys_out);
+    spin_unlock(&pool_lock);
     if (kstatus_failed(status)) {
         return status;
     }
@@ -55,7 +59,10 @@ kstatus_t pmm_alloc(uint64_t count, uint64_t align, uint64_t *phys_out) {
 }
 
 void pmm_free(uint64_t phys, uint64_t count) {
-    if (kstatus_failed(frame_free(&pool, phys, count))) {
+    spin_lock(&pool_lock);
+    kstatus_t status = frame_free(&pool, phys, count);
+    spin_unlock(&pool_lock);
+    if (kstatus_failed(status)) {
         kv("[pmm] bad free at      ", phys);
         kv("[pmm] frames           ", count);
         panic("[pmm] freed frames that the pool did not hand out (double free?)");

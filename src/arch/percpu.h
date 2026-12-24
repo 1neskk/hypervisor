@@ -9,7 +9,6 @@
 #include "mm/heap.h"
 #include "mm/page.h"
 #include "status.h"
-#include "vmx/startup.h"
 
 // One page-aligned area per CPU, which GS base and the VMCS host state point at.
 // GDT and TSS are per CPU because LTR marks the descriptor busy, and because
@@ -17,6 +16,8 @@
 
 #define IST_STACK_SIZE  0x4000
 #define HOST_STACK_SIZE 0x4000
+
+#define GUEST_COUNT 2
 
 typedef struct percpu {
     struct percpu *self; // GS:0 reads it back, so this_cpu() is one mov
@@ -27,23 +28,23 @@ typedef struct percpu {
     bool boot_cpu; // the bootstrap processor
     // Nonzero once this CPU is in VMX root operation.
     uint64_t vmxon_phys;
-    // Current on this CPU from vmm_cpu_launch() on. Runs guest 0's vCPU `index`.
-    uint64_t vmcs_phys;
-    // Set just before VMLAUNCH. After that, an NMI in the VMM's IDT belongs to the
-    // guest and INIT causes a VM exit. Other CPUs read it, so use __atomic.
-    bool guest_launched;
-    // An NMI waits for the exit handler to inject it. The NMI handler writes it, so
+    // vCPU `index` of each guest, and the one whose VMCS is current. Null until the
+    // vCPU exists.
+    struct vcpu *vcpus[GUEST_COUNT];
+    struct vcpu *current;
+
+    // Set just before the first VMLAUNCH. After that, an NMI in the VMM's IDT belongs
+    // to guest 0, and IPIs to this CPU go through its vCPU. Other CPUs read it, so
     // use __atomic.
+    bool guest_launched;
+
+    // Up from the last check before VM entry until the next exit. An IPI is only
+    // needed to reach a CPU while it is up. See interrupt_kick().
+    bool in_guest;
+
+    // An NMI waits for guest 0. The NMI handler writes it, so use __atomic.
     bool nmi_pending;
-    // Between a guest's INIT and SIPI. Other CPUs write it through vmx/startup.h.
-    startup_t startup;
-    // When a sender last posted an INIT here and its APIC's mode, for the start-up
-    // report.
-    uint64_t init_tsc;
-    bool init_x2apic;
-    // The guest RIP an AP launched at, until its first VM exit, and 0 otherwise.
-    // See send_init_probe() in vmm.c.
-    uint64_t probe_rip;
+
     gdt_t gdt;
     tss64_t tss;
     // The TSS points at the top of each. There are no guard pages, so a stack that

@@ -3,12 +3,13 @@
 #include "arch/msr.h"
 #include "vmx/vmcs.h"
 
-// Hides VMX and SMX, whose instructions raise #UD under this VMM. OSXSAVE and
-// OSPKE must follow the guest's CR4, but the CPU copies them from the VMM's.
+// Hides VMX and SMX, whose instructions raise #UD under this VMM, and x2APIC mode,
+// which the virtual APIC doesn't have. OSXSAVE and OSPKE follow the guest's CR4.
 // SDM Vol. 2A, "CPUID—CPU Identification"
 cpuid_regs_t guest_cpuid(uint32_t leaf, uint32_t subleaf, uint64_t guest_cr4, cpuid_regs_t cpu) {
     if (leaf == CPUID_LEAF_FEATURES) {
-        cpu.ecx &= ~(CPUID_FEATURES_ECX_VMX | CPUID_FEATURES_ECX_SMX | CPUID_FEATURES_ECX_OSXSAVE);
+        cpu.ecx &= ~(CPUID_FEATURES_ECX_VMX | CPUID_FEATURES_ECX_SMX | CPUID_FEATURES_ECX_X2APIC
+                     | CPUID_FEATURES_ECX_OSXSAVE);
         if (guest_cr4 & CR4_OSXSAVE) {
             cpu.ecx |= CPUID_FEATURES_ECX_OSXSAVE;
         }

@@ -1,5 +1,6 @@
 #include "vmx/vmm.h"
 #include "arch/apic.h"
+#include "arch/clock.h"
 #include "arch/cpuid.h"
 #include "arch/cr.h"
 #include "arch/idt.h"
@@ -9,6 +10,8 @@
 #include "arch/percpu.h"
 #include "arch/tsc.h"
 #include "console.h"
+#include "guest/interrupt.h"
+#include "guest/vcpu.h"
 #include "kernel.h"
 #include "mem.h"
 #include "mm/hhdm.h"
@@ -28,21 +31,16 @@ static vmx_caps_t vmx_caps;
 // MAXPHYADDR, from CPUID.
 static uint32_t phys_bits;
 
-// Every CPU's VMCS points at it.
-static pagetable_t guest0_ept;
+static guest_t guest0 = {.id = GUEST_0, .vpid = GUEST_0 + 1}; // the VMM's own TLB entries use VPID 0
 
-// The page guest0_ept leaves out for exit.c, or 0 if the VMM can't reach it.
-static uint64_t trapped_xapic_phys;
-
-// What every CPU's VMCS shares, worked out once on the boot CPU.
+// What every VMCS shares, worked out once on the boot CPU.
 static struct {
     uint32_t pin;
     uint32_t proc;
     uint32_t proc2;
     uint32_t exit;
     uint32_t entry; // without "IA-32e mode guest", which follows each guest's EFER.LMA
-    uint64_t eptp;
-    uint64_t msr_bitmap_phys;
+    uint64_t apic_access_phys;
 } vmcs_config;
 
 // How often the boot CPU looks for blocked DMA: about 0.3 s on the target.
@@ -187,6 +185,23 @@ static kstatus_t ept_alloc(uint64_t *phys_out) {
     return pmm_alloc(1, PAGE_SIZE, phys_out);
 }
 
+kstatus_t vmm_new_ept(pagetable_t *ept) {
+    uint64_t max_page_size = PAGE_SIZE;
+    if (vmx_caps.ept_vpid_cap & VMX_EPT_PAGE_1G) {
+        max_page_size = PAGE_SIZE_1G;
+    } else if (vmx_caps.ept_vpid_cap & VMX_EPT_PAGE_2M) {
+        max_page_size = PAGE_SIZE_2M;
+    }
+    return pagetable_new(ept, &pt_format_ept, ept_alloc, phys_to_virt, max_page_size);
+}
+
+// Accesses to this page go to the virtual APIC, so nothing ever reads or writes
+// the memory behind it. SDM Vol. 3C, "Virtualizing Memory-Mapped APIC Accesses"
+kstatus_t vmm_map_apic(guest_t *guest) {
+    return pagetable_map(&guest->ept, XAPIC_DEFAULT_PHYS, vmcs_config.apic_access_phys, XAPIC_SIZE,
+                         EPTE_READ | EPTE_WRITE | (uint64_t)MTRR_TYPE_WB << EPTE_MEM_TYPE_SHIFT);
+}
+
 static kstatus_t build_guest0_ept(const phys_holes_t *holes) {
     if ((cpuid(CPUID_LEAF_FEATURES, 0).edx & CPUID_FEATURES_EDX_MTRR) == 0) {
         puts("[mtrr] ERROR: The CPU has no MTRRs to take guest 0's memory types from.\n");
@@ -202,35 +217,25 @@ static kstatus_t build_guest0_ept(const phys_holes_t *holes) {
     }
     report_mtrrs(&mtrr);
 
-    // Not in the shared list: for devices, the whole interrupt range around this page
-    // is left out already.
+    // The guest's own address of the APIC-access page. The page itself is among the
+    // holes already.
     phys_holes_t unmapped = *holes;
-    uint64_t xapic_phys = rdmsr(IA32_APIC_BASE) & IA32_APIC_BASE_ADDR_MASK;
-    if (hhdm_covers(xapic_phys, XAPIC_SIZE)) {
-        status = phys_holes_add(&unmapped, xapic_phys, XAPIC_SIZE);
-        if (kstatus_failed(status)) {
-            kv("[ept] ERROR: Can't trap the xAPIC page at ", xapic_phys);
-            return status;
-        }
-        trapped_xapic_phys = xapic_phys;
-    } else {
-        puts("[ept] WARNING: The VMM can't reach the xAPIC page. Processors may not start in xAPIC mode.\n");
-    }
-
-    uint64_t max_page_size = PAGE_SIZE;
-    if (vmx_caps.ept_vpid_cap & VMX_EPT_PAGE_1G) {
-        max_page_size = PAGE_SIZE_1G;
-    } else if (vmx_caps.ept_vpid_cap & VMX_EPT_PAGE_2M) {
-        max_page_size = PAGE_SIZE_2M;
+    status = phys_holes_add(&unmapped, XAPIC_DEFAULT_PHYS, XAPIC_SIZE);
+    if (kstatus_failed(status)) {
+        puts("[ept] ERROR: Can't leave out the xAPIC page.\n");
+        return status;
     }
 
     // Every address the CPU can put on the bus, up to the 2^47 the tree takes.
     uint32_t limit_bits = phys_bits < PT_LINEAR_BITS - 1 ? phys_bits : PT_LINEAR_BITS - 1;
     uint64_t limit = 1ull << limit_bits;
 
-    status = pagetable_new(&guest0_ept, &pt_format_ept, ept_alloc, phys_to_virt, max_page_size);
+    status = vmm_new_ept(&guest0.ept);
     if (kstatus_succeeded(status)) {
-        status = ept_map_identity(&guest0_ept, &mtrr, limit, &unmapped);
+        status = ept_map_identity(&guest0.ept, &mtrr, limit, &unmapped);
+    }
+    if (kstatus_succeeded(status)) {
+        status = vmm_map_apic(&guest0);
     }
     if (kstatus_failed(status)) {
         puts("[ept] ERROR: Could not build guest 0's EPT: ");
@@ -243,7 +248,7 @@ static kstatus_t build_guest0_ept(const phys_holes_t *holes) {
     for (uint32_t i = 0; i < unmapped.count; i++) {
         hidden += unmapped.hole[i].size;
     }
-    vmcs_config.eptp = ept_pointer(&guest0_ept);
+    guest0.eptp = ept_pointer(&guest0.ept);
     puts("[ept] guest 0: identity map of [0, ");
     puthex(limit);
     puts(") less ");
@@ -251,41 +256,10 @@ static kstatus_t build_guest0_ept(const phys_holes_t *holes) {
     puts(" holes, ");
     putdec(hidden / 1024);
     puts(" KiB, largest page ");
-    putdec(max_page_size / 1024);
+    putdec(guest0.ept.max_page_size / 1024);
     puts(" KiB\n");
-    kv("[ept] xAPIC page the VMM traps ", trapped_xapic_phys);
-    kv("[ept] EPTP ", vmcs_config.eptp);
+    kv("[ept] EPTP ", guest0.eptp);
     return KSTATUS_SUCCESS;
-}
-
-void *vmm_guest_page(uint64_t page_phys) {
-    uint64_t phys, size;
-    if (kstatus_failed(pagetable_translate(&guest0_ept, page_phys, &phys, &size)) || !hhdm_covers(phys, PAGE_SIZE)) {
-        return nullptr;
-    }
-    return phys_to_virt(phys);
-}
-
-bool vmm_traps_xapic(uint64_t guest_phys) {
-    return trapped_xapic_phys && guest_phys - trapped_xapic_phys < XAPIC_SIZE;
-}
-
-// Its neighbors are mapped, so its page table exists and this only fills in one
-// entry. An entry that was not present is never cached, so no INVEPT.
-// SDM Vol. 3C, "Guidelines for Use of the INVEPT Instruction"
-bool vmm_untrap_xapic(void) {
-    static bool claimed;
-    if (__atomic_exchange_n(&claimed, true, __ATOMIC_ACQ_REL)) {
-        return false;
-    }
-    for (uint32_t i = 0; i < percpu_count(); i++) {
-        startup_untrap(&percpu_get(i)->startup);
-    }
-    uint64_t flags = EPTE_RWX | (uint64_t)MTRR_TYPE_UC << EPTE_MEM_TYPE_SHIFT;
-    if (kstatus_failed(pagetable_map(&guest0_ept, trapped_xapic_phys, trapped_xapic_phys, XAPIC_SIZE, flags))) {
-        panic("[ept] could not map the xAPIC page");
-    }
-    return true;
 }
 
 // VMCS controls -----------------------------------------------------------
@@ -309,25 +283,28 @@ static uint32_t optional(vmx_ctl_cap_t cap, uint32_t controls) {
 // Controls", "VM-Exit Controls" and "VM-Entry Controls"
 static kstatus_t choose_controls(void) {
     const vmx_caps_t *caps = &vmx_caps;
-    kstatus_t status = ctl("pin-based controls", caps->pinbased, 0,
+    kstatus_t status = ctl("pin-based controls", caps->pinbased,
                            VMX_PIN_EXTERNAL_INTERRUPT_EXITING | VMX_PIN_NMI_EXITING | VMX_PIN_VIRTUAL_NMIS
-                               | VMX_PIN_PREEMPTION_TIMER | VMX_PIN_POSTED_INTERRUPTS,
-                           &vmcs_config.pin);
+                               | VMX_PIN_POSTED_INTERRUPTS,
+                           VMX_PIN_PREEMPTION_TIMER, &vmcs_config.pin);
     if (kstatus_succeeded(status)) {
-        status = ctl("primary controls", caps->procbased, VMX_PROC_MSR_BITMAPS | VMX_PROC_SECONDARY_CONTROLS,
-                     VMX_PROC_INTERRUPT_WINDOW_EXITING | VMX_PROC_TSC_OFFSETTING | VMX_PROC_HLT_EXITING
+        status = ctl("primary controls", caps->procbased,
+                     VMX_PROC_MSR_BITMAPS | VMX_PROC_IO_BITMAPS | VMX_PROC_SECONDARY_CONTROLS
+                         | VMX_PROC_TSC_OFFSETTING | VMX_PROC_TPR_SHADOW,
+                     VMX_PROC_INTERRUPT_WINDOW_EXITING | VMX_PROC_HLT_EXITING
                          | VMX_PROC_INVLPG_EXITING | VMX_PROC_MWAIT_EXITING | VMX_PROC_RDPMC_EXITING
                          | VMX_PROC_RDTSC_EXITING | VMX_PROC_CR3_LOAD_EXITING | VMX_PROC_CR3_STORE_EXITING
                          | VMX_PROC_TERTIARY_CONTROLS | VMX_PROC_CR8_LOAD_EXITING | VMX_PROC_CR8_STORE_EXITING
-                         | VMX_PROC_TPR_SHADOW | VMX_PROC_NMI_WINDOW_EXITING | VMX_PROC_MOV_DR_EXITING
-                         | VMX_PROC_UNCONDITIONAL_IO_EXITING | VMX_PROC_IO_BITMAPS | VMX_PROC_MONITOR_TRAP_FLAG
+                         | VMX_PROC_NMI_WINDOW_EXITING | VMX_PROC_MOV_DR_EXITING
+                         | VMX_PROC_UNCONDITIONAL_IO_EXITING | VMX_PROC_MONITOR_TRAP_FLAG
                          | VMX_PROC_MONITOR_EXITING | VMX_PROC_PAUSE_EXITING,
                      &vmcs_config.proc);
     }
     if (kstatus_succeeded(status)) {
         // The optional instructions raise #UD in the guest unless their control is
         // set, and VPID keeps guest TLB entries across exits.
-        uint32_t want = VMX_PROC2_EPT | VMX_PROC2_UNRESTRICTED_GUEST
+        uint32_t want = VMX_PROC2_EPT | VMX_PROC2_UNRESTRICTED_GUEST | VMX_PROC2_VIRTUALIZE_APIC_ACCESSES
+                        | VMX_PROC2_APIC_REGISTER_VIRT | VMX_PROC2_VIRTUAL_INTERRUPT_DELIVERY
                         | optional(caps->procbased2, VMX_PROC2_VPID | VMX_PROC2_RDTSCP | VMX_PROC2_INVPCID
                                                          | VMX_PROC2_XSAVES | VMX_PROC2_USER_WAIT_PAUSE);
         status = ctl("secondary controls", caps->procbased2, want, 0, &vmcs_config.proc2);
@@ -335,26 +312,26 @@ static kstatus_t choose_controls(void) {
     if (kstatus_succeeded(status)) {
         status = ctl("VM-exit controls", caps->exit,
                      VMX_EXIT_SAVE_DEBUG_CONTROLS | VMX_EXIT_HOST_ADDRESS_SPACE_SIZE | VMX_EXIT_SAVE_PAT
-                         | VMX_EXIT_LOAD_PAT | VMX_EXIT_SAVE_EFER | VMX_EXIT_LOAD_EFER,
-                     VMX_EXIT_LOAD_PERF_GLOBAL_CTRL | VMX_EXIT_ACK_INTERRUPT_ON_EXIT
-                         | VMX_EXIT_SAVE_PREEMPTION_TIMER | VMX_EXIT_LOAD_CET_STATE,
+                         | VMX_EXIT_LOAD_PAT | VMX_EXIT_SAVE_EFER | VMX_EXIT_LOAD_EFER
+                         | VMX_EXIT_ACK_INTERRUPT_ON_EXIT,
+                     VMX_EXIT_LOAD_PERF_GLOBAL_CTRL | VMX_EXIT_SAVE_PREEMPTION_TIMER | VMX_EXIT_LOAD_CET_STATE,
                      &vmcs_config.exit);
     }
     if (kstatus_succeeded(status)) {
         status = ctl("VM-entry controls", caps->entry,
-                     VMX_ENTRY_LOAD_DEBUG_CONTROLS | VMX_ENTRY_LOAD_PAT | VMX_ENTRY_LOAD_EFER,
+                     VMX_ENTRY_LOAD_DEBUG_CONTROLS | VMX_ENTRY_LOAD_PAT | VMX_ENTRY_LOAD_EFER
+                         | optional(caps->entry, VMX_ENTRY_LOAD_CET_STATE),
                      VMX_ENTRY_IA32E_MODE_GUEST | VMX_ENTRY_TO_SMM | VMX_ENTRY_DEACTIVATE_DUAL_MONITOR
-                         | VMX_ENTRY_LOAD_PERF_GLOBAL_CTRL | VMX_ENTRY_LOAD_CET_STATE,
+                         | VMX_ENTRY_LOAD_PERF_GLOBAL_CTRL,
                      &vmcs_config.entry);
     }
     if (kstatus_failed(status)) {
         return status;
     }
 
-    // Emulated INIT parks an AP in wait-for-SIPI, and the exit handlers need
-    // "IA-32e mode guest" to follow the guest's EFER.LMA.
-    if (!(caps->misc & VMX_MISC_ACTIVITY_WAIT_FOR_SIPI) || !(caps->misc & VMX_MISC_STORES_LMA)) {
-        puts("[vmx] ERROR: The CPU lacks the wait-for-SIPI activity state or doesn't store EFER.LMA on exits.\n");
+    // The exit handlers need "IA-32e mode guest" to follow the guest's EFER.LMA.
+    if (!(caps->misc & VMX_MISC_STORES_LMA)) {
+        puts("[vmx] ERROR: The CPU doesn't store EFER.LMA on exits.\n");
         return KSTATUS_NOT_SUPPORTED;
     }
 
@@ -366,7 +343,34 @@ static kstatus_t choose_controls(void) {
     return KSTATUS_SUCCESS;
 }
 
-kstatus_t vmm_init(const phys_holes_t *holes) {
+static void trap_msr(uint8_t *bitmap, uint32_t msr, bool read) {
+    if (read) {
+        bitmap[VMX_MSR_BITMAP_READ_LOW + msr / 8] |= 1u << (msr % 8);
+    }
+    bitmap[VMX_MSR_BITMAP_WRITE_LOW + msr / 8] |= 1u << (msr % 8);
+}
+
+// Guest 0 reaches every MSR in the bitmap's two ranges except its virtual APIC's and
+// its TSC's. RDMSR of IA32_TSC follows the TSC offset by itself.
+// SDM Vol. 3C, "Changes to Instruction Behavior in VMX Non-Root Operation"
+static kstatus_t build_guest0_msr_bitmap(void) {
+    kstatus_t status = pmm_alloc(1, PAGE_SIZE, &guest0.msr_bitmap_phys);
+    if (kstatus_failed(status)) {
+        puts("[vmx] ERROR: No memory for the MSR bitmap.\n");
+        return status;
+    }
+    uint8_t *bitmap = phys_to_virt(guest0.msr_bitmap_phys);
+    trap_msr(bitmap, IA32_APIC_BASE, true);
+    trap_msr(bitmap, IA32_TSC, false);
+    trap_msr(bitmap, IA32_TSC_ADJUST, true);
+    trap_msr(bitmap, IA32_TSC_DEADLINE, true);
+    for (uint32_t msr = IA32_X2APIC_FIRST; msr <= IA32_X2APIC_LAST; msr++) {
+        trap_msr(bitmap, msr, true);
+    }
+    return KSTATUS_SUCCESS;
+}
+
+kstatus_t vmm_init(const phys_holes_t *holes, uint64_t apic_access_phys) {
     kstatus_t status = check_cpu();
     if (kstatus_failed(status)) {
         return status;
@@ -395,6 +399,7 @@ kstatus_t vmm_init(const phys_holes_t *holes) {
 
     phys_bits = cpuid_phys_bits();
     kv("[vmx] MAXPHYADDR ", phys_bits);
+    vmcs_config.apic_access_phys = apic_access_phys;
     status = choose_controls();
     if (kstatus_succeeded(status)) {
         status = build_guest0_ept(holes);
@@ -403,22 +408,19 @@ kstatus_t vmm_init(const phys_holes_t *holes) {
         return status;
     }
 
-    // All zeros, so no MSR in the two ranges exits, except writes to the x2APIC
-    // ICR (startup.h). IA32_BIOS_UPDT_TRIG does nothing in non-root operation.
-    // SDM Vol. 3C, "Changes to Instruction Behavior in VMX Non-Root Operation"
-    status = pmm_alloc(1, PAGE_SIZE, &vmcs_config.msr_bitmap_phys);
-    if (kstatus_failed(status)) {
-        puts("[vmx] ERROR: No memory for the MSR bitmap.\n");
-        return status;
-    }
-    uint8_t *msr_bitmap = phys_to_virt(vmcs_config.msr_bitmap_phys);
-    _Static_assert(IA32_X2APIC_ICR <= VMX_MSR_LOW_LAST, "the ICR is in the bitmap's low range");
-    msr_bitmap[VMX_MSR_BITMAP_WRITE_LOW + IA32_X2APIC_ICR / 8] |= 1u << (IA32_X2APIC_ICR % 8);
-    return KSTATUS_SUCCESS;
+    return build_guest0_msr_bitmap();
 }
 
 const vmx_caps_t *vmm_caps(void) {
     return &vmx_caps;
+}
+
+guest_t *vmm_guest0(void) {
+    return &guest0;
+}
+
+bool vmm_loads_cet(void) {
+    return vmcs_config.entry & VMX_ENTRY_LOAD_CET_STATE;
 }
 
 static uint64_t fault_poll_timer_value(void) {
@@ -435,7 +437,7 @@ void vmm_flush_guest_tlb(void) {
     }
     uint64_t type = (vmx_caps.ept_vpid_cap & VMX_VPID_INVVPID_SINGLE_CONTEXT) ? VMX_INVVPID_SINGLE_CONTEXT
                                                                               : VMX_INVVPID_ALL_CONTEXT;
-    if (kstatus_failed(vmx_invvpid(type, VMM_GUEST0_VPID, 0))) {
+    if (kstatus_failed(vmx_invvpid(type, this_vcpu()->guest->vpid, 0))) {
         panic("[vmx] INVVPID failed");
     }
 }
@@ -660,25 +662,26 @@ static inline uint64_t read_idtr_base(void) {
 }
 
 // SDM Vol. 3C, "VM-Execution Control Fields"
-static kstatus_t write_controls(const boot_caller_state_t *caller, uint64_t guest_efer) {
+static kstatus_t write_controls(vcpu_t *vcpu) {
     const vmx_caps_t *caps = &vmx_caps;
-    uint32_t entry = vmcs_config.entry | ((guest_efer & IA32_EFER_LMA) ? VMX_ENTRY_IA32E_MODE_GUEST : 0);
+    const guest_t *guest = vcpu->guest;
 
     // The VMM owns the bits VMX fixes, except CR0.PE and PG. Guest reads get the
-    // firmware's values from the shadows, and guest writes that change them exit.
+    // guest's own values from the shadows, and guest writes that change them exit.
     // SDM Vol. 3C, "Guest/Host Masks and Read Shadows for CR0 and CR4"
     uint64_t cr0_mask = (caps->cr0_fixed0 | ~caps->cr0_fixed1) & ~(CR0_PE | CR0_PG);
     uint64_t cr4_mask = caps->cr4_fixed0 | ~caps->cr4_fixed1;
 
     // Only the boot CPU polls for blocked DMA. The timer keeps its count over other
     // exits, and vmx_caps_missing() checked that both controls exist.
-    bool polls = this_cpu()->boot_cpu;
+    bool polls = vcpu->cpu->boot_cpu;
+    vcpu->proc_controls = vmcs_config.proc;
     const vmcs_field_t fields[] = {
         {VMCS_PIN_CONTROLS, vmcs_config.pin | (polls ? VMX_PIN_PREEMPTION_TIMER : 0)},
         {VMCS_PROC_CONTROLS, vmcs_config.proc},
         {VMCS_PROC_CONTROLS2, vmcs_config.proc2},
         {VMCS_EXIT_CONTROLS, vmcs_config.exit | (polls ? VMX_EXIT_SAVE_PREEMPTION_TIMER : 0)},
-        {VMCS_ENTRY_CONTROLS, entry},
+        {VMCS_ENTRY_CONTROLS, vmcs_config.entry},
         {VMCS_EXCEPTION_BITMAP, 0},
         {VMCS_PF_ERROR_MASK, 0},
         {VMCS_PF_ERROR_MATCH, 0},
@@ -687,17 +690,28 @@ static kstatus_t write_controls(const boot_caller_state_t *caller, uint64_t gues
         {VMCS_EXIT_MSR_LOAD_COUNT, 0},
         {VMCS_ENTRY_MSR_LOAD_COUNT, 0},
         {VMCS_ENTRY_INTR_INFO, 0},
-        {VMCS_MSR_BITMAP, vmcs_config.msr_bitmap_phys},
-        {VMCS_EPT_POINTER, vmcs_config.eptp},
+        {VMCS_MSR_BITMAP, guest->msr_bitmap_phys},
+        {VMCS_IO_BITMAP_A, guest->io_bitmap_phys},
+        {VMCS_IO_BITMAP_B, guest->io_bitmap_phys + PAGE_SIZE},
+        {VMCS_EPT_POINTER, guest->eptp},
+        {VMCS_TSC_OFFSET, vcpu_tsc_offset(vcpu)},
+        {VMCS_VIRTUAL_APIC_ADDR, vcpu->apic_phys},
+        {VMCS_APIC_ACCESS_ADDR, vmcs_config.apic_access_phys},
+        {VMCS_TPR_THRESHOLD, 0},
+        {VMCS_POSTED_INTR_VECTOR, HOST_VECTOR_POSTED},
+        {VMCS_POSTED_INTR_DESC, virt_to_phys(&vcpu->posted)},
+        {VMCS_EOI_EXIT_BITMAP(0), 0},
+        {VMCS_EOI_EXIT_BITMAP(1), 0},
+        {VMCS_EOI_EXIT_BITMAP(2), 0},
+        {VMCS_EOI_EXIT_BITMAP(3), 0},
+        {VMCS_GUEST_INTR_STATUS, 0},
         {VMCS_CR0_GUEST_HOST_MASK, cr0_mask},
         {VMCS_CR4_GUEST_HOST_MASK, cr4_mask},
-        {VMCS_CR0_READ_SHADOW, caller->cr0},
-        {VMCS_CR4_READ_SHADOW, caller->cr4},
         {VMCS_LINK_POINTER, VMCS_LINK_POINTER_NONE},
     };
     kstatus_t status = vmcs_write_all(fields, FIELD_COUNT(fields));
     if (kstatus_succeeded(status) && (vmcs_config.proc2 & VMX_PROC2_VPID)) {
-        status = vmx_vmwrite(VMCS_VPID, VMM_GUEST0_VPID);
+        status = vmx_vmwrite(VMCS_VPID, guest->vpid);
     }
     if (kstatus_succeeded(status) && (vmcs_config.proc2 & VMX_PROC2_XSAVES)) {
         status = vmx_vmwrite(VMCS_XSS_EXITING_BITMAP, 0); // no XSAVES or XRSTORS exits
@@ -718,7 +732,7 @@ static kstatus_t write_host_state(percpu_t *cpu) {
     }
 
     const vmcs_field_t fields[] = {
-        {VMCS_HOST_CR0, read_cr0()},
+        {VMCS_HOST_CR0, read_cr0() & ~(uint64_t)(CR0_TS | CR0_EM)}, // the world switch runs XSAVE
         {VMCS_HOST_CR3, read_cr3()},
         {VMCS_HOST_CR4, host_cr4},
         {VMCS_HOST_CS_SEL, GDT_KERNEL_CODE_SELECTOR},
@@ -779,8 +793,23 @@ static kstatus_t write_guest_state(const boot_caller_state_t *caller, uint64_t g
         return status;
     }
 
+    if (vmm_loads_cet()) {
+        const vmcs_field_t cet[] = {
+            {VMCS_GUEST_S_CET, rdmsr(IA32_S_CET)},
+            {VMCS_GUEST_SSP, 0},
+            {VMCS_GUEST_SSP_TABLE, rdmsr(IA32_INTERRUPT_SSP_TABLE_ADDR)},
+        };
+        status = vmcs_write_all(cet, FIELD_COUNT(cet));
+        if (kstatus_failed(status)) {
+            return status;
+        }
+    }
+
     uint64_t cr0_fixed0 = caps->cr0_fixed0 & ~(CR0_PE | CR0_PG);
     const vmcs_field_t fields[] = {
+        {VMCS_ENTRY_CONTROLS, vmcs_config.entry | ((guest_efer & IA32_EFER_LMA) ? VMX_ENTRY_IA32E_MODE_GUEST : 0)},
+        {VMCS_CR0_READ_SHADOW, caller->cr0},
+        {VMCS_CR4_READ_SHADOW, caller->cr4},
         {VMCS_GUEST_CR0, vmx_cr_value(caller->cr0, cr0_fixed0, caps->cr0_fixed1)},
         {VMCS_GUEST_CR3, caller->cr3},
         {VMCS_GUEST_CR4, vmx_cr_value(caller->cr4, caps->cr4_fixed0, caps->cr4_fixed1)},
@@ -813,7 +842,7 @@ static kstatus_t flush_guest_translations(void) {
     if (vmx_caps.ept_vpid_cap & VMX_EPT_INVEPT_ALL_CONTEXT) {
         status = vmx_invept(VMX_INVEPT_ALL_CONTEXT, 0);
     } else if (vmx_caps.ept_vpid_cap & VMX_EPT_INVEPT_SINGLE_CONTEXT) {
-        status = vmx_invept(VMX_INVEPT_SINGLE_CONTEXT, vmcs_config.eptp);
+        status = vmx_invept(VMX_INVEPT_SINGLE_CONTEXT, this_vcpu()->guest->eptp);
     }
     if (kstatus_succeeded(status) && (vmcs_config.proc2 & VMX_PROC2_VPID)
         && (vmx_caps.ept_vpid_cap & VMX_VPID_INVVPID_ALL_CONTEXT)) {
@@ -830,57 +859,77 @@ static uint32_t launched_count(void) {
     return launched;
 }
 
-// About 280 microseconds on the target, where an IPI takes under one.
-#define PROBE_WAIT_TICKS 1000000u
-
-// Checks that VMX root operation holds an INIT until VM entry, as startup.h
-// needs. The SDM only says "blocked". Not on the boot CPU, where INIT may reset
-// the platform. SDM Vol. 3C, "Restrictions on VMX Operation"
-static void send_init_probe(percpu_t *cpu, uint64_t guest_rip) {
-    if (kstatus_failed(apic_send_ipi(cpu->apic_id, ICR_DELIVERY_INIT))) {
-        puts("[vmx] WARNING: The VMM can't reach the local APIC to check that INIT is held.\n");
-        return;
-    }
-    startup_expect_probe(&cpu->startup);
-    uint64_t start = rdtsc();
-    while (rdtsc() - start < PROBE_WAIT_TICKS) {
-        __builtin_ia32_pause();
-    }
-    cpu->probe_rip = guest_rip;
-}
-
-kstatus_t vmm_cpu_launch(const boot_caller_state_t *caller) {
-    percpu_t *cpu = this_cpu();
-
-    uint64_t vmcs_phys;
-    kstatus_t status = pmm_alloc(1, PAGE_SIZE, &vmcs_phys);
+kstatus_t vmm_vcpu_prepare(vcpu_t *vcpu) {
+    kstatus_t status = pmm_alloc(1, PAGE_SIZE, &vcpu->vmcs_phys);
     if (kstatus_failed(status)) {
         puts("[vmx] ERROR: No memory for the VMCS.\n");
         return status;
     }
     // VMCLEAR initializes the rest and VMPTRLD makes it current.
     // SDM Vol. 3C, "VMCS Region"
-    *(volatile uint32_t *)phys_to_virt(vmcs_phys) = vmx_basic_revision(vmx_caps.basic);
-    status = vmx_vmclear(vmcs_phys);
+    *(volatile uint32_t *)phys_to_virt(vcpu->vmcs_phys) = vmx_basic_revision(vmx_caps.basic);
+    status = vmx_vmclear(vcpu->vmcs_phys);
     if (kstatus_succeeded(status)) {
-        status = vmx_vmptrld(vmcs_phys);
+        status = vmx_vmptrld(vcpu->vmcs_phys);
     }
     if (kstatus_failed(status)) {
-        pmm_free(vmcs_phys, 1);
         return status;
     }
-    cpu->vmcs_phys = vmcs_phys;
-
-    uint64_t guest_efer = rdmsr(IA32_EFER);
-    status = write_controls(caller, guest_efer);
+    vcpu->cpu->vcpus[vcpu->guest->id] = vcpu;
+    vcpu->cpu->current = vcpu;
+    status = write_controls(vcpu);
     if (kstatus_succeeded(status)) {
-        status = write_host_state(cpu);
-    }
-    if (kstatus_succeeded(status)) {
-        status = write_guest_state(caller, guest_efer);
+        status = write_host_state(vcpu->cpu);
     }
     if (kstatus_succeeded(status)) {
         status = flush_guest_translations();
+    }
+    return status;
+}
+
+// Guest 0 goes on with the APIC, timer and TSC settings the firmware made, now in
+// its virtual APIC, and the VMM takes the real one.
+static kstatus_t take_over_apic(vcpu_t *vcpu) {
+    uint64_t base = rdmsr(IA32_APIC_BASE);
+    uint64_t deadline = 0;
+    if (kstatus_failed(apic_read_firmware(vcpu->apic))) {
+        kv("[vmx] ERROR: The firmware must hand over an enabled local APIC in xAPIC mode. IA32_APIC_BASE = ", base);
+        return KSTATUS_NOT_SUPPORTED;
+    }
+    vapic_adopt(vcpu->apic);
+    vcpu->timer.lvt = vapic_get(vcpu->apic, APIC_LVT_TIMER);
+    if ((vcpu->timer.lvt & APIC_LVT_TIMER_MODE_MASK) == APIC_LVT_TIMER_TSC_DEADLINE) {
+        deadline = rdmsr(IA32_TSC_DEADLINE);
+    }
+
+    apic_take_over();
+    if (vcpu->cpu->boot_cpu) {
+        clock_init_apic_timer();
+    }
+    vapic_timer_start(&vcpu->timer, vcpu->apic, clock_rates(), vcpu_tsc(vcpu));
+    vapic_timer_set_deadline(&vcpu->timer, vcpu->apic, deadline);
+    vcpu->timer_changed = true;
+    interrupt_set_local_sources(vcpu);
+
+    if (cpuid(CPUID_LEAF_VENDOR, 0).eax >= CPUID_LEAF_STRUCTURED_EXT
+        && (cpuid(CPUID_LEAF_STRUCTURED_EXT, 0).ebx & CPUID_STRUCTURED_EXT_EBX_TSC_ADJUST)) {
+        vcpu->tsc_adjust = rdmsr(IA32_TSC_ADJUST);
+    }
+    return KSTATUS_SUCCESS;
+}
+
+kstatus_t vmm_cpu_launch(const boot_caller_state_t *caller) {
+    percpu_t *cpu = this_cpu();
+    vcpu_t *vcpu;
+    kstatus_t status = vcpu_new(&guest0, cpu, &vcpu);
+    if (kstatus_succeeded(status)) {
+        status = vmm_vcpu_prepare(vcpu);
+    }
+    if (kstatus_succeeded(status)) {
+        status = write_guest_state(caller, rdmsr(IA32_EFER));
+    }
+    if (kstatus_succeeded(status)) {
+        status = take_over_apic(vcpu);
     }
     if (kstatus_failed(status)) {
         return status;
@@ -897,14 +946,10 @@ kstatus_t vmm_cpu_launch(const boot_caller_state_t *caller) {
     puts("[vmx] ");
     put_cpu(cpu);
     puts(": VMCS at ");
-    puthex(vmcs_phys);
+    puthex(vcpu->vmcs_phys);
     puts(", resuming the firmware at ");
     puthex(caller->resume_rip);
     puts(" as guest 0\n");
-
-    if (!cpu->boot_cpu) {
-        send_init_probe(cpu, caller->resume_rip);
-    }
 
     __atomic_store_n(&cpu->guest_launched, true, __ATOMIC_RELEASE);
     uint32_t launched = launched_count();
@@ -916,14 +961,15 @@ kstatus_t vmm_cpu_launch(const boot_caller_state_t *caller) {
         puts(" processors run guest 0.\n");
         puts("[kernel] SUCCESS: Kernel initialized successfully.\n");
     }
-
-    // An NMI that reached the VMM since guest_launched went up is the guest's.
-    if (__atomic_exchange_n(&cpu->nmi_pending, false, __ATOMIC_RELAXED)) {
-        vmcs_write(VMCS_ENTRY_INTR_INFO,
-                   VECTOR_NMI | (VMX_INTR_TYPE_NMI << VMX_INTR_INFO_TYPE_SHIFT) | VMX_INTR_INFO_VALID);
-    }
-
     console_unlock();
+
+    // The first entry skips vmx_exit_handler(), which does this for all others. A
+    // kick makes the guest exit at once if anything came in too late.
+    interrupt_prepare_entry(vcpu);
+    __atomic_store_n(&cpu->in_guest, true, __ATOMIC_SEQ_CST);
+    if (interrupt_waiting(vcpu)) {
+        apic_send_ipi(cpu->apic_id, HOST_VECTOR_KICK);
+    }
     status = vmx_vmlaunch();
 
     console_lock();

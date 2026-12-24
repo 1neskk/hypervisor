@@ -8,6 +8,7 @@
 #define CPUID_LEAF_STRUCTURED_EXT 0x00000007u // subleaf 0, EBX, ECX, EDX: structured extended feature flags
 #define CPUID_LEAF_XSAVE        0x0000000Du // subleaf 0, EDX:EAX: the XCR0 bits the CPU supports
 #define CPUID_LEAF_EXT_TOPOLOGY 0x0000000Bu // EDX: this logical processor's x2APIC ID
+#define CPUID_LEAF_TSC_CRYSTAL  0x00000015u // EBX/EAX: the TSC's ratio to the crystal; ECX: the crystal's frequency in Hz
 // No Intel CPU, present or future, defines these leaves. Hypervisors answer them.
 // SDM Vol. 2A, "CPUID—CPU Identification"
 #define CPUID_LEAF_HYPERVISOR_FIRST 0x40000000u
@@ -25,9 +26,11 @@
 #define CPUID_FEATURES_EDX_MTRR    (1u << 12) // the MTRRs and IA32_MTRRCAP exist
 #define CPUID_FEATURES_ECX_VMX     (1u << 5)  // the CPU implements VMX and its capability MSRs
 #define CPUID_FEATURES_ECX_SMX     (1u << 6)  // CR4.SMXE and GETSEC (SDM Vol. 2D, "Safer Mode Extensions Reference")
+#define CPUID_FEATURES_ECX_X2APIC  (1u << 21) // the local APIC has an x2APIC mode
 #define CPUID_FEATURES_ECX_XSAVE   (1u << 26) // XSAVE, XRSTOR, XSETBV and XGETBV, and XCR0
 #define CPUID_FEATURES_ECX_OSXSAVE (1u << 27) // a copy of CR4.OSXSAVE
 #define CPUID_STRUCTURED_EXT_ECX_OSPKE (1u << 4) // a copy of CR4.PKE
+#define CPUID_STRUCTURED_EXT_EBX_TSC_ADJUST (1u << 1) // IA32_TSC_ADJUST exists
 
 #define CPUID_EXT_FEATURES_EDX_PAGE1GB (1u << 26) // 1 GiB pages with 4-level paging
 

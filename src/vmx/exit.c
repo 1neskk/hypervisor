@@ -1,5 +1,6 @@
 #include "vmx/exit.h"
 #include "arch/apic.h"
+#include "arch/clock.h"
 #include "arch/cpuid.h"
 #include "arch/cr.h"
 #include "arch/idt.h"
@@ -9,31 +10,34 @@
 #include "arch/tsc.h"
 #include "boot_info.h"
 #include "console.h"
-#include "mem.h"
+#include "guest/interrupt.h"
+#include "guest/ioapic.h"
+#include "guest/mmio.h"
+#include "guest/ports.h"
+#include "guest/trap.h"
+#include "guest/vcpu.h"
 #include "mm/hhdm.h"
-#include "mm/pagetable.h"
+#include "pci/filter.h"
 #include "panic.h"
 #include "serial.h"
 #include "vmx/caps.h"
 #include "vmx/emulate.h"
-#include "vmx/insn.h"
 #include "vmx/instr.h"
 #include "vmx/startup.h"
 #include "vmx/vmcs.h"
 #include "vmx/vmm.h"
 #include "vtd/vtd.h"
 
-// Guest 0's exit handlers. It owns nearly the whole machine, so only what VMX
-// always makes exit, or what the VMM must hide, gets here. Any other exit is a
-// bug and halts. Print only on paths a running guest rarely takes.
+// Any exit without a handler is a bug and halts. Print only on paths a running
+// guest rarely takes.
 
 typedef void exit_handler_fn(guest_regs_t *regs);
 
-static uint64_t guest_gpr(const guest_regs_t *regs, uint32_t gpr) {
+uint64_t guest_gpr(const guest_regs_t *regs, uint32_t gpr) {
     return gpr == GPR_RSP ? vmcs_read(VMCS_GUEST_RSP) : regs->gpr[gpr];
 }
 
-static void set_guest_gpr(guest_regs_t *regs, uint32_t gpr, uint64_t value) {
+void set_guest_gpr(guest_regs_t *regs, uint32_t gpr, uint64_t value) {
     if (gpr == GPR_RSP) {
         vmcs_write(VMCS_GUEST_RSP, value);
     } else {
@@ -43,7 +47,7 @@ static void set_guest_gpr(guest_regs_t *regs, uint32_t gpr, uint64_t value) {
 
 // Blocking by STI or MOV SS ends with the instruction this skips.
 // SDM Vol. 3C, "Guest Non-Register State"
-static void skip_bytes(uint64_t length) {
+void skip_bytes(uint64_t length) {
     vmcs_write(VMCS_GUEST_RIP, vmcs_read(VMCS_GUEST_RIP) + length);
     uint64_t blocking = vmcs_read(VMCS_GUEST_INTERRUPTIBILITY);
     if (blocking & (VMX_INTERRUPTIBILITY_STI | VMX_INTERRUPTIBILITY_MOV_SS)) {
@@ -81,12 +85,6 @@ static void put_this_cpu(void) {
     puts(": ");
 }
 
-static void put_byte(uint8_t byte) {
-    static const char digits[] = "0123456789ABCDEF";
-    putc(digits[byte >> 4]);
-    putc(digits[byte & 0xF]);
-}
-
 static void report_guest(void) {
     kv("[vmx] guest RIP    ", vmcs_read(VMCS_GUEST_RIP));
     kv("[vmx] guest RSP    ", vmcs_read(VMCS_GUEST_RSP));
@@ -100,7 +98,8 @@ static void report_guest(void) {
     kv("[vmx] activity     ", vmcs_read(VMCS_GUEST_ACTIVITY));
 }
 
-[[noreturn]] static void fatal_exit(const char *what, uint32_t reason) {
+// For what only a bug in the VMM or a broken guest causes.
+static void fatal_exit(const char *what, uint32_t reason) {
     console_lock();
     puts("[vmx] ERROR: ");
     put_this_cpu();
@@ -162,6 +161,7 @@ static bool write_guest_cr0(uint64_t operand) {
     case CR0_WRITE_PAE_PAGING:
         fatal_exit("a MOV to CR0 that exited turned on 32-bit PAE paging, which the VMM does not emulate",
                    VMX_EXIT_CR_ACCESS);
+        return false;
     }
 
     uint64_t entry = vmcs_read(VMCS_ENTRY_CONTROLS) & ~(uint64_t)VMX_ENTRY_IA32E_MODE_GUEST;
@@ -174,6 +174,7 @@ static bool write_guest_cr0(uint64_t operand) {
     uint64_t fixed0 = caps->cr0_fixed0 & ~(CR0_PE | CR0_PG);
     vmcs_write(VMCS_GUEST_CR0, vmx_cr_value(after.cr0, fixed0, caps->cr0_fixed1));
     vmcs_write(VMCS_CR0_READ_SHADOW, after.cr0);
+    load_cr0_cache_bits(after.cr0);
     vmcs_write(VMCS_GUEST_EFER, after.efer);
     vmcs_write(VMCS_ENTRY_CONTROLS, entry);
     if (after.flush_tlb) {
@@ -203,12 +204,17 @@ static void exit_cr_access(guest_regs_t *regs) {
     fatal_exit("unexpected control-register access", VMX_EXIT_CR_ACCESS);
 }
 
+// EDX:EAX, for WRMSR and XSETBV.
+static uint64_t msr_operand(const guest_regs_t *regs) {
+    return (regs->gpr[GPR_RDX] << 32) | (uint32_t)regs->gpr[GPR_RAX];
+}
+
 // The CPU checked CPL and CR4.OSXSAVE before the exit. The guest's XCR0 stays
 // loaded, because the VMM uses no x87 or SIMD state.
 // SDM Vol. 3C, "Instructions That Cause VM Exits Unconditionally"
 static void exit_xsetbv(guest_regs_t *regs) {
     uint32_t xcr = (uint32_t)regs->gpr[GPR_RCX];
-    uint64_t value = (regs->gpr[GPR_RDX] << 32) | (uint32_t)regs->gpr[GPR_RAX];
+    uint64_t value = msr_operand(regs);
     cpuid_regs_t xsave = cpuid(CPUID_LEAF_XSAVE, 0);
     uint64_t supported = ((uint64_t)xsave.edx << 32) | xsave.eax;
 
@@ -220,62 +226,51 @@ static void exit_xsetbv(guest_regs_t *regs) {
     skip_instruction();
 }
 
-// Only for MSRs outside the bitmap's two ranges, which always exit. The target
-// has none there, so bare metal raises #GP. SDM Vol. 3C, "MSR-Bitmap Address"
+// The APIC never moves, and x2APIC mode doesn't exist, so a guest may only write
+// back what it read. SDM Vol. 3A, "Local APIC Status and Location"
+static uint64_t apic_base(const vcpu_t *vcpu) {
+    return XAPIC_DEFAULT_PHYS | IA32_APIC_BASE_ENABLE | (vcpu->boot ? IA32_APIC_BASE_BSP : 0);
+}
+
+static bool has_tsc_adjust(void) {
+    return cpuid(CPUID_LEAF_STRUCTURED_EXT, 0).ebx & CPUID_STRUCTURED_EXT_EBX_TSC_ADJUST;
+}
+
+// Any other MSR that gets here is one of x2APIC mode's, or outside the bitmap's
+// two ranges, where the target has none. SDM Vol. 3C, "MSR-Bitmap Address"
 static void exit_rdmsr(guest_regs_t *regs) {
-    (void)regs;
-    inject_gp();
-}
-
-// Never waits for a processor, because two of them may start each other.
-static void start_processors(uint64_t icr, icr_kind_t kind) {
-    uint8_t vector = (uint8_t)(icr & ICR_VECTOR_MASK);
-    uint32_t command = kind == ICR_INIT ? ICR_DELIVERY_INIT : (uint32_t)ICR_DELIVERY_STARTUP | vector;
-
-    for (uint32_t i = 0; i < percpu_count(); i++) {
-        percpu_t *cpu = percpu_get(i);
-        if (!icr_targets(icr, this_cpu()->apic_id, cpu->apic_id)) {
-            continue;
-        }
-
-        bool send;
-        if (!__atomic_load_n(&cpu->guest_launched, __ATOMIC_ACQUIRE)) {
-            // Not under the VMM yet, so it needs the real INIT or SIPI. The
-            // firmware starts the APs for hvboot this way.
-            send = true;
-        } else if (kind == ICR_INIT) {
-            __atomic_store_n(&cpu->init_x2apic, apic_in_x2apic_mode(), __ATOMIC_RELAXED);
-            __atomic_store_n(&cpu->init_tsc, rdtsc(), __ATOMIC_RELAXED);
-            send = startup_post_init(&cpu->startup);
-        } else {
-            send = startup_post_sipi(&cpu->startup, vector);
-        }
-        if (send && kstatus_failed(apic_send_ipi(cpu->apic_id, command))) {
-            fatal_exit("could not send the INIT or SIPI of a guest", (uint32_t)vmcs_read(VMCS_EXIT_REASON));
-        }
-    }
-}
-
-// Every IPI a guest sends in x2APIC mode comes through here. All but INIT and
-// SIPI go straight to the CPU, which also decides whether the value is valid.
-static void exit_wrmsr(guest_regs_t *regs) {
-    if ((uint32_t)regs->gpr[GPR_RCX] != IA32_X2APIC_ICR) {
+    const vcpu_t *vcpu = this_vcpu();
+    uint32_t msr = (uint32_t)regs->gpr[GPR_RCX];
+    uint64_t value;
+    if (msr == IA32_APIC_BASE) {
+        value = apic_base(vcpu);
+    } else if (msr == IA32_TSC_DEADLINE) {
+        value = vapic_timer_deadline(&vcpu->timer);
+    } else if (msr == IA32_TSC_ADJUST && has_tsc_adjust()) {
+        value = vcpu->tsc_adjust;
+    } else {
         inject_gp();
         return;
     }
+    regs->gpr[GPR_RAX] = (uint32_t)value;
+    regs->gpr[GPR_RDX] = value >> 32;
+    skip_instruction();
+}
 
-    uint64_t icr = (regs->gpr[GPR_RDX] << 32) | (uint32_t)regs->gpr[GPR_RAX];
-    icr_kind_t kind = icr_kind(icr);
-    if (kind == ICR_OTHER) {
-        if (!apic_write_guest_icr(icr)) {
-            inject_gp();
-            return;
-        }
-    } else if (!apic_in_x2apic_mode()) {
-        inject_gp(); // the MSR doesn't exist in xAPIC mode
+static void exit_wrmsr(guest_regs_t *regs) {
+    vcpu_t *vcpu = this_vcpu();
+    uint32_t msr = (uint32_t)regs->gpr[GPR_RCX];
+    uint64_t value = msr_operand(regs);
+    if (msr == IA32_TSC_DEADLINE) {
+        vapic_timer_set_deadline(&vcpu->timer, vcpu->apic, value);
+        vcpu->timer_changed = true;
+    } else if (msr == IA32_TSC) {
+        vcpu_move_tsc(vcpu, value - vcpu_tsc(vcpu));
+    } else if (msr == IA32_TSC_ADJUST && has_tsc_adjust()) {
+        vcpu_move_tsc(vcpu, value - vcpu->tsc_adjust);
+    } else if (msr != IA32_APIC_BASE || value != apic_base(vcpu)) {
+        inject_gp();
         return;
-    } else if (kind != ICR_INIT_DEASSERT) {
-        start_processors(icr, kind);
     }
     skip_instruction();
 }
@@ -288,142 +283,41 @@ static void exit_invd(guest_regs_t *regs) {
     skip_instruction();
 }
 
-// GETSEC, VMCALL, VMFUNC and the VMX instructions are undefined opcodes to a
-// guest whose CPUID has neither VMX nor SMX.
+// GETSEC, VMFUNC and the VMX instructions are undefined opcodes to a guest whose
+// CPUID has neither VMX nor SMX.
 static void exit_undefined(guest_regs_t *regs) {
     (void)regs;
     inject_ud();
 }
 
-// INIT drops pending events, and wait-for-SIPI allows none.
-// SDM Vol. 3C, "Checks on Guest Non-Register State"
-static void drop_pending_events(void) {
-    vmcs_write(VMCS_ENTRY_INTR_INFO, 0);
-    vmcs_write(VMCS_GUEST_INTERRUPTIBILITY, 0);
-    __atomic_store_n(&this_cpu()->nmi_pending, false, __ATOMIC_RELAXED);
-}
-
-static void set_segment(uint32_t selector_field, uint16_t selector, uint64_t base, uint32_t limit,
-                        uint32_t access_rights) {
-    // These fields sit at fixed distances from the selector's.
-    // SDM Vol. 3D, "Field Encoding in VMCS"
-    uint32_t index = selector_field - VMCS_GUEST_ES_SEL;
-    vmcs_write(selector_field, selector);
-    vmcs_write(VMCS_GUEST_ES_BASE + index, base);
-    vmcs_write(VMCS_GUEST_ES_LIMIT + index, limit);
-    vmcs_write(VMCS_GUEST_ES_AR + index, access_rights);
-}
-
-// INIT resets the registers, but not MSRs, MTRRs, x87 or SIMD state, apart from
-// EFER and XCR0. SDM Vol. 3A, "Processor State After Reset" (INIT column) and
-// "MP Initialization Protocol Algorithm for MP Systems"
-static void start_vcpu(guest_regs_t *regs, uint8_t vector) {
-    const vmx_caps_t *caps = vmm_caps();
-
-    drop_pending_events();
-
-    uint64_t cr0_fixed0 = caps->cr0_fixed0 & ~(CR0_PE | CR0_PG);
-    vmcs_write(VMCS_GUEST_CR0, vmx_cr_value(CR0_RESET_VALUE, cr0_fixed0, caps->cr0_fixed1));
-    vmcs_write(VMCS_CR0_READ_SHADOW, CR0_RESET_VALUE);
-    vmcs_write(VMCS_GUEST_CR3, 0);
-    vmcs_write(VMCS_GUEST_CR4, vmx_cr_value(0, caps->cr4_fixed0, caps->cr4_fixed1));
-    vmcs_write(VMCS_CR4_READ_SHADOW, 0);
-    vmcs_write(VMCS_GUEST_DR7, DR7_RESET_VALUE);
-    vmcs_write(VMCS_GUEST_DEBUGCTL, 0);
-    vmcs_write(VMCS_GUEST_EFER, 0);
-    vmcs_write(VMCS_ENTRY_CONTROLS, vmcs_read(VMCS_ENTRY_CONTROLS) & ~(uint64_t)VMX_ENTRY_IA32E_MODE_GUEST);
-
-    vmcs_write(VMCS_GUEST_RSP, 0);
-    vmcs_write(VMCS_GUEST_RFLAGS, RFLAGS_RESET_VALUE);
-    for (uint32_t gpr = 0; gpr < GPR_COUNT; gpr++) {
-        regs->gpr[gpr] = 0;
+// Takes the INITs and SIPIs that other vCPUs sent, or this one sent itself. A SIPI
+// to a processor that isn't waiting for one does nothing.
+// SDM Vol. 3A, "MP Initialization Protocol Algorithm for MP Systems"
+static void take_events(vcpu_t *vcpu, guest_regs_t *regs) {
+    vcpu_events_taken_t taken = events_take(&vcpu->events);
+    if (taken.init) {
+        if (vcpu->boot) {
+            console_lock();
+            put_this_cpu();
+            puts("INIT on the boot processor: resetting the machine.\n");
+            console_release();
+            platform_reset();
+        }
+        vcpu_init(vcpu, regs);
+        interrupt_set_local_sources(vcpu);
     }
-    regs->gpr[GPR_RDX] = cpuid(CPUID_LEAF_FEATURES, 0).eax; // the processor signature
-
-    // Real mode: data segments of 64 KiB at 0, and CS at the SIPI's page.
-    const uint32_t data = VMX_AR_P | VMX_AR_S | VMX_AR_TYPE_WRITABLE | VMX_AR_TYPE_ACCESSED;
-    const uint32_t code = VMX_AR_P | VMX_AR_S | VMX_AR_TYPE_CODE | VMX_AR_TYPE_WRITABLE | VMX_AR_TYPE_ACCESSED;
-    set_segment(VMCS_GUEST_CS_SEL, (uint16_t)(vector << SIPI_VECTOR_SELECTOR_SHIFT),
-                (uint64_t)vector << SIPI_VECTOR_BASE_SHIFT, RESET_SEGMENT_LIMIT, code);
-    set_segment(VMCS_GUEST_SS_SEL, 0, 0, RESET_SEGMENT_LIMIT, data);
-    set_segment(VMCS_GUEST_DS_SEL, 0, 0, RESET_SEGMENT_LIMIT, data);
-    set_segment(VMCS_GUEST_ES_SEL, 0, 0, RESET_SEGMENT_LIMIT, data);
-    set_segment(VMCS_GUEST_FS_SEL, 0, 0, RESET_SEGMENT_LIMIT, data);
-    set_segment(VMCS_GUEST_GS_SEL, 0, 0, RESET_SEGMENT_LIMIT, data);
-    set_segment(VMCS_GUEST_LDTR_SEL, 0, 0, RESET_SEGMENT_LIMIT, VMX_AR_P | VMX_AR_TYPE_LDT);
-    set_segment(VMCS_GUEST_TR_SEL, 0, 0, RESET_SEGMENT_LIMIT, VMX_AR_P | VMX_AR_TYPE_TSS_BUSY);
-    vmcs_write(VMCS_GUEST_GDTR_BASE, 0);
-    vmcs_write(VMCS_GUEST_GDTR_LIMIT, RESET_SEGMENT_LIMIT);
-    vmcs_write(VMCS_GUEST_IDTR_BASE, 0);
-    vmcs_write(VMCS_GUEST_IDTR_LIMIT, RESET_SEGMENT_LIMIT);
-    vmcs_write(VMCS_GUEST_PENDING_DBG, 0);
-    vmcs_write(VMCS_GUEST_RIP, 0);
-    vmcs_write(VMCS_GUEST_ACTIVITY, VMX_ACTIVITY_ACTIVE);
-
-    // XCR0 and CR2 are live registers that VM exits leave alone.
-    if (cpuid(CPUID_LEAF_FEATURES, 0).ecx & CPUID_FEATURES_ECX_XSAVE) {
-        xsetbv(XCR_XFEATURE_ENABLED_MASK, XCR0_X87);
-    }
-    write_cr2(0);
-    vmm_flush_guest_tlb();
-}
-
-static void put_start(uint8_t vector) {
-    put_this_cpu();
-    puts("INIT-SIPI, starting at ");
-    puthex((uint64_t)vector << SIPI_VECTOR_BASE_SHIFT);
-}
-
-// An AP whose INIT was trapped waits here for the vector, and any other parks in
-// the CPU's wait-for-SIPI state. A SIPI before VMRESUME is lost, so that path
-// prints nothing. SDM Vol. 3C, "Other Causes of VM Exits"
-static void exit_init(guest_regs_t *regs) {
-    uint64_t arrived = rdtsc();
-    percpu_t *cpu = this_cpu();
-    if (cpu->boot_cpu) {
+    if (taken.sipi && vcpu->parked) {
+        vcpu_start(vcpu, taken.vector);
         console_lock();
         put_this_cpu();
-        puts("INIT on the boot processor: resetting the machine.\n");
-        console_release();
-        platform_reset();
-    }
-
-    uint8_t vector = 0;
-    startup_step_t step;
-    while ((step = startup_on_init_exit(&cpu->startup, &vector)) == STARTUP_WAIT) {
-        __builtin_ia32_pause();
-    }
-
-    switch (step) {
-    case STARTUP_WAIT:
-    case STARTUP_RESUME:
-        return;
-    case STARTUP_PARK:
-        drop_pending_events();
-        vmcs_write(VMCS_GUEST_ACTIVITY, VMX_ACTIVITY_WAIT_FOR_SIPI);
-        return;
-    case STARTUP_START:
-        start_vcpu(regs, vector);
-        console_lock();
-        put_start(vector);
-        puts(__atomic_load_n(&cpu->init_x2apic, __ATOMIC_RELAXED) ? ". The x2APIC INIT took " : ". The xAPIC INIT took ");
-        putdec(arrived - __atomic_load_n(&cpu->init_tsc, __ATOMIC_RELAXED));
-        puts(" TSC ticks to arrive.\n");
+        puts("INIT-SIPI, starting at ");
+        puthex((uint64_t)taken.vector << SIPI_VECTOR_BASE_SHIFT);
+        puts("\n");
         console_unlock();
-        return;
     }
-}
-
-// Exits only in the CPU's wait-for-SIPI state, so the INIT before it was not
-// trapped.
-static void exit_sipi(guest_regs_t *regs) {
-    uint8_t vector = (uint8_t)vmcs_read(VMCS_EXIT_QUALIFICATION);
-    startup_on_sipi_exit(&this_cpu()->startup);
-    start_vcpu(regs, vector);
-    console_lock();
-    put_start(vector);
-    puts(", after an INIT from an xAPIC sender.\n");
-    console_unlock();
+    if (taken.nmi && !vcpu->parked) {
+        vcpu->nmi_pending = true;
+    }
 }
 
 // On bare metal the CPU shuts down and the platform resets.
@@ -445,7 +339,7 @@ static void put_access(uint64_t qualification) {
 
 // For a misconfiguration, which is an EPT builder bug, and for a violation in the
 // middle of delivering an event, which an injected #GP would lose.
-[[noreturn]] static void fatal_ept(void) {
+static void fatal_ept(void) {
     uint32_t reason = (uint32_t)vmcs_read(VMCS_EXIT_REASON) & VMX_EXIT_REASON_BASIC_MASK;
     uint64_t qualification = vmcs_read(VMCS_EXIT_QUALIFICATION);
     console_lock();
@@ -479,133 +373,135 @@ static void exit_ept_misconfig(guest_regs_t *regs) {
     fatal_ept();
 }
 
-// Copies the bytes at the guest's RIP, up to the first one its page tables or its
-// EPT don't map, and returns how many. None outside 64-bit mode, which ignores the
-// CS base. SDM Vol. 3A, "Segmentation in IA-32e Mode"
-static size_t fetch_instruction(uint8_t bytes[static X86_MAX_INSTRUCTION_LENGTH]) {
-    if (!(vmcs_read(VMCS_GUEST_EFER) & IA32_EFER_LMA) || !(vmcs_read(VMCS_GUEST_CS_AR) & VMX_AR_L)
-        || (vmcs_read(VMCS_GUEST_CR4) & CR4_LA57)) {
-        return 0;
-    }
-    uint64_t root_phys = vmcs_read(VMCS_GUEST_CR3) & PTE_ADDR_MASK;
-    const pagetable_t tables = {
-        .root_phys = root_phys,
-        .root = vmm_guest_page(root_phys),
-        .format = &pt_format_paging,
-        .to_virt = vmm_guest_page,
-    };
-    uint64_t rip = vmcs_read(VMCS_GUEST_RIP);
-    size_t count = 0;
-    while (count < X86_MAX_INSTRUCTION_LENGTH) {
-        uint64_t phys, page_size;
-        if (kstatus_failed(pagetable_translate(&tables, rip + count, &phys, &page_size))) {
-            break;
-        }
-        const uint8_t *page = vmm_guest_page(phys & ~PAGE_MASK);
-        if (!page) {
-            break;
-        }
-        size_t offset = phys & PAGE_MASK;
-        size_t size = X86_MAX_INSTRUCTION_LENGTH - count;
-        size = size < PAGE_SIZE - offset ? size : PAGE_SIZE - offset;
-        memcpy(&bytes[count], &page[offset], size);
-        count += size;
-    }
-    return count;
-}
-
-// An INIT or SIPI takes the same path as one sent through the x2APIC ICR. The
-// guest may rely on the high register, where start_processors() can leave another
-// destination.
-static void write_xapic_icr(volatile uint32_t *low, volatile uint32_t *high, uint32_t value) {
-    uint32_t guest_high = *high;
-    uint64_t icr;
-    if (icr_from_xapic(guest_high, value, &icr)) {
-        icr_kind_t kind = icr_kind(icr);
-        if (kind == ICR_INIT || kind == ICR_SIPI) {
-            start_processors(icr, kind);
-            *high = guest_high;
-            return;
-        }
-    }
-    *low = value;
-}
-
-// Does the guest's MOV on this CPU's own APIC. Fails if the access came from any
-// other instruction, or from a walk of the guest's page tables.
-static kstatus_t access_xapic(guest_regs_t *regs, uint64_t phys, uint64_t qualification, const uint8_t *bytes,
-                              size_t count) {
-    mov32_t mov;
-    kstatus_t status = insn_decode_mov32(bytes, count, &mov);
-    if (kstatus_failed(status)) {
-        return status;
-    }
-    uint64_t access = mov.kind == MOV32_LOAD ? VMX_EPT_QUAL_READ : VMX_EPT_QUAL_WRITE;
-    if (!(qualification & access) || !(qualification & VMX_EPT_QUAL_TRANSLATED) || phys % sizeof(uint32_t) != 0) {
-        return KSTATUS_NOT_SUPPORTED;
-    }
-
-    // In x2APIC mode the page is no APIC's, and the access goes to the bus.
-    volatile uint32_t *reg = phys_to_virt(phys);
-    if (mov.kind == MOV32_LOAD) {
-        set_guest_gpr(regs, mov.gpr, *reg);
-    } else {
-        uint32_t value = mov.kind == MOV32_STORE_IMM ? mov.imm : (uint32_t)guest_gpr(regs, mov.gpr);
-        if ((phys & PAGE_MASK) == XAPIC_ICR_LOW && !apic_in_x2apic_mode()) {
-            write_xapic_icr(reg, phys_to_virt(phys - XAPIC_ICR_LOW + XAPIC_ICR_HIGH), value);
-        } else {
-            *reg = value;
-        }
-    }
-    skip_bytes(mov.length);
-    return KSTATUS_SUCCESS;
-}
-
-// Without the trap, SIPIs can get lost (startup.h), but the guest runs.
-static void exit_xapic(guest_regs_t *regs, uint64_t phys, uint64_t qualification) {
+// What an access the VMM can't do for the guest gets, as #GP has no hardware
+// equivalent here. The log has what it takes to add the missing case.
+static void deny_access(const char *what, uint64_t phys, uint64_t qualification) {
     uint8_t bytes[X86_MAX_INSTRUCTION_LENGTH];
-    size_t count = fetch_instruction(bytes);
-    if (kstatus_succeeded(access_xapic(regs, phys, qualification, bytes, count)) || !vmm_untrap_xapic()) {
-        return;
-    }
-    console_lock();
-    puts("[vmx] WARNING: ");
-    put_this_cpu();
-    puts("can't decode an xAPIC access, so the page is untrapped for good. RIP ");
-    puthex(vmcs_read(VMCS_GUEST_RIP));
-    puts(", bytes");
-    for (size_t i = 0; i < count; i++) {
-        putc(' ');
-        put_byte(bytes[i]);
-    }
-    puts("\n");
-    console_unlock();
-}
-
-// Guest 0's EPT leaves out the xAPIC page and memory it may not touch (invariant
-// 6). An address past the EPT's limit counts as such memory too.
-static void exit_ept_violation(guest_regs_t *regs) {
-    uint64_t qualification = vmcs_read(VMCS_EXIT_QUALIFICATION);
-    uint64_t phys = vmcs_read(VMCS_GUEST_PHYS_ADDR);
-    if (vmcs_read(VMCS_IDT_VECTORING_INFO) & VMX_INTR_INFO_VALID) {
-        fatal_ept();
-    }
-    if (vmm_traps_xapic(phys)) {
-        exit_xapic(regs, phys, qualification);
-        return;
-    }
-
+    size_t count = mmio_fetch_instruction(bytes, sizeof bytes);
     console_lock();
     put_this_cpu();
-    puts("EPT violation, denied with #GP:");
+    puts(what);
+    puts(", denied with #GP:");
     put_access(qualification);
     puts(" at guest-physical ");
     puthex(phys);
     puts(", RIP ");
     puthex(vmcs_read(VMCS_GUEST_RIP));
+    puts(", bytes");
+    for (size_t i = 0; i < count; i++) {
+        putc(' ');
+        puthex_byte(bytes[i]);
+    }
     puts("\n");
     console_unlock();
     inject_gp();
+}
+
+// A guest's EPT leaves out the registers the VMM emulates and memory it may not
+// touch. An address past the EPT's limit counts as such memory too.
+static void exit_ept_violation(guest_regs_t *regs) {
+    uint64_t qualification = vmcs_read(VMCS_EXIT_QUALIFICATION);
+    uint64_t phys = vmcs_read(VMCS_GUEST_PHYS_ADDR);
+    vcpu_t *vcpu = this_vcpu();
+    if (vmcs_read(VMCS_IDT_VECTORING_INFO) & VMX_INTR_INFO_VALID) {
+        fatal_ept();
+        return;
+    }
+
+    const mmio_region_t *region = mmio_find(vcpu->guest, phys);
+    region = region ? region : pci_trapped_region(vcpu->guest, phys);
+    uint64_t mapped_phys, size;
+    if (!region) {
+        // Another CPU may have let go of the page since. The access then runs again.
+        if (kstatus_succeeded(pagetable_translate(&vcpu->guest->ept, phys, &mapped_phys, &size))) {
+            return;
+        }
+        deny_access("EPT violation", phys, qualification);
+    } else if (!(qualification & VMX_EPT_QUAL_TRANSLATED)
+               || kstatus_failed(mmio_emulate(vcpu, regs, region, phys, qualification & VMX_EPT_QUAL_WRITE))) {
+        deny_access("emulated register, unknown instruction", phys, qualification);
+    }
+}
+
+static uint64_t read_apic(vcpu_t *vcpu, uint64_t phys, uint32_t size) {
+    uint32_t offset = phys & PAGE_MASK;
+    uint32_t shift = offset % sizeof(uint32_t) * 8;
+    return interrupt_apic_read(vcpu, offset & ~(uint32_t)(sizeof(uint32_t) - 1)) >> shift;
+}
+
+// Software must write whole registers. SDM Vol. 3A, "The Local APIC Block Diagram"
+static void write_apic(vcpu_t *vcpu, uint64_t phys, uint32_t size, uint64_t value) {
+    uint32_t reg = phys & PAGE_MASK;
+    if (size == sizeof(uint32_t) && vapic_writable(reg)) {
+        vapic_set(vcpu->apic, reg, (uint32_t)value);
+        interrupt_apic_written(vcpu, reg);
+    }
+}
+
+static const mmio_region_t apic_region = {
+    .base = XAPIC_DEFAULT_PHYS,
+    .size = XAPIC_SIZE,
+    .read = read_apic,
+    .write = write_apic,
+};
+
+static void exit_io(guest_regs_t *regs) {
+    uint64_t qualification = vmcs_read(VMCS_EXIT_QUALIFICATION);
+    if (ports_exit(this_vcpu()->guest, regs, qualification)) {
+        skip_instruction();
+    } else {
+        deny_access("string I/O to a trapped port", qualification >> VMX_IO_QUAL_PORT_SHIFT,
+                    qualification & VMX_IO_QUAL_IN ? VMX_EPT_QUAL_READ : VMX_EPT_QUAL_WRITE);
+    }
+}
+
+// The accesses the CPU can't complete in the virtual-APIC page, such as reads of
+// the timer's current count. SDM Vol. 3C, "Exit Qualification for APIC-Access VM
+// Exits from Linear Accesses and Guest-Physical Accesses"
+static void exit_apic_access(guest_regs_t *regs) {
+    uint64_t qualification = vmcs_read(VMCS_EXIT_QUALIFICATION);
+    uint64_t type = (qualification & VMX_APIC_QUAL_TYPE_MASK) >> VMX_APIC_QUAL_TYPE_SHIFT;
+    uint64_t phys = XAPIC_DEFAULT_PHYS + (qualification & VMX_APIC_QUAL_OFFSET_MASK);
+    bool write = type == VMX_APIC_ACCESS_WRITE;
+    if ((type != VMX_APIC_ACCESS_READ && !write)
+        || kstatus_failed(mmio_emulate(this_vcpu(), regs, &apic_region, phys, write))) {
+        deny_access("local APIC access", phys, write ? VMX_EPT_QUAL_WRITE : VMX_EPT_QUAL_READ);
+    }
+}
+
+// The write is done and RIP is past it. SDM Vol. 3C, "APIC-Write Emulation"
+static void exit_apic_write(guest_regs_t *regs) {
+    (void)regs;
+    interrupt_apic_written(this_vcpu(), (uint32_t)(vmcs_read(VMCS_EXIT_QUALIFICATION) & VMX_APIC_QUAL_OFFSET_MASK));
+}
+
+// The guest ended a level-triggered interrupt.
+static void exit_virtualized_eoi(guest_regs_t *regs) {
+    (void)regs;
+    ioapic_guest_eoi(this_vcpu()->guest, (uint8_t)vmcs_read(VMCS_EXIT_QUALIFICATION));
+}
+
+static void exit_external_interrupt(guest_regs_t *regs) {
+    (void)regs;
+    interrupt_exit();
+}
+
+// The exception bitmap is empty, so this is an NMI. Handling it like one that
+// arrives in the VMM also ends the CPU's blocking of NMIs, with the handler's IRET.
+// SDM Vol. 3C, "VM Exits Due to Non-Maskable Interrupts"
+static void exit_nmi(guest_regs_t *regs) {
+    uint64_t info = vmcs_read(VMCS_EXIT_INTR_INFO);
+    if ((info & VMX_INTR_INFO_TYPE_MASK) >> VMX_INTR_INFO_TYPE_SHIFT != VMX_INTR_TYPE_NMI) {
+        fatal_exit("unexpected exception", VMX_EXIT_EXCEPTION_NMI);
+        return;
+    }
+    __asm__ volatile("int $2" : : : "memory", "cc");
+}
+
+// The guest can take an interrupt or NMI again, which interrupt_prepare_entry()
+// looks at after every exit.
+static void exit_window(guest_regs_t *regs) {
+    (void)regs;
 }
 
 // Only the boot CPU sets the timer, so only it polls the VT-d units.
@@ -616,9 +512,11 @@ static void exit_preemption_timer(guest_regs_t *regs) {
 }
 
 static exit_handler_fn *const exit_handlers[VMX_EXIT_REASON_COUNT] = {
+    [VMX_EXIT_EXCEPTION_NMI]  = exit_nmi,
+    [VMX_EXIT_EXTERNAL_INTERRUPT] = exit_external_interrupt,
     [VMX_EXIT_TRIPLE_FAULT]   = exit_triple_fault,
-    [VMX_EXIT_INIT]           = exit_init,
-    [VMX_EXIT_SIPI]           = exit_sipi,
+    [VMX_EXIT_INTERRUPT_WINDOW] = exit_window,
+    [VMX_EXIT_NMI_WINDOW]     = exit_window,
     [VMX_EXIT_CPUID]          = exit_cpuid,
     [VMX_EXIT_GETSEC]         = exit_undefined,
     [VMX_EXIT_INVD]           = exit_invd,
@@ -635,6 +533,10 @@ static exit_handler_fn *const exit_handlers[VMX_EXIT_REASON_COUNT] = {
     [VMX_EXIT_CR_ACCESS]      = exit_cr_access,
     [VMX_EXIT_RDMSR]          = exit_rdmsr,
     [VMX_EXIT_WRMSR]          = exit_wrmsr,
+    [VMX_EXIT_IO]             = exit_io,
+    [VMX_EXIT_APIC_ACCESS]    = exit_apic_access,
+    [VMX_EXIT_VIRTUALIZED_EOI] = exit_virtualized_eoi,
+    [VMX_EXIT_APIC_WRITE]     = exit_apic_write,
     [VMX_EXIT_EPT_VIOLATION]  = exit_ept_violation,
     [VMX_EXIT_EPT_MISCONFIG]  = exit_ept_misconfig,
     [VMX_EXIT_INVEPT]         = exit_undefined,
@@ -644,48 +546,57 @@ static exit_handler_fn *const exit_handlers[VMX_EXIT_REASON_COUNT] = {
     [VMX_EXIT_VMFUNC]         = exit_undefined,
 };
 
-// Waits for a later exit if another event is being injected, or the guest is in
-// its NMI handler or right after STI or MOV SS. A vCPU waiting for SIPI ignores
-// NMIs. SDM Vol. 3C, "Checks on Guest Non-Register State"
-static void inject_pending_nmi(percpu_t *cpu) {
-    if (!__atomic_load_n(&cpu->nmi_pending, __ATOMIC_RELAXED)) {
+// An event whose delivery the exit cut short goes in again with the next entry.
+// SDM Vol. 3C, "Information for VM Exits That Occur During Event Delivery"
+static void reinject_event(void) {
+    uint64_t info = vmcs_read(VMCS_IDT_VECTORING_INFO);
+    if (!(info & VMX_INTR_INFO_VALID)) {
         return;
     }
-    if (vmcs_read(VMCS_GUEST_ACTIVITY) == VMX_ACTIVITY_WAIT_FOR_SIPI) {
-        __atomic_store_n(&cpu->nmi_pending, false, __ATOMIC_RELAXED);
-        return;
+    uint32_t type = (info & VMX_INTR_INFO_TYPE_MASK) >> VMX_INTR_INFO_TYPE_SHIFT;
+    if (info & VMX_INTR_INFO_ERROR_CODE) {
+        vmcs_write(VMCS_ENTRY_EXCEPTION_ERROR, vmcs_read(VMCS_IDT_VECTORING_ERROR));
     }
-    if ((vmcs_read(VMCS_ENTRY_INTR_INFO) & VMX_INTR_INFO_VALID)
-        || (vmcs_read(VMCS_GUEST_INTERRUPTIBILITY)
-            & (VMX_INTERRUPTIBILITY_STI | VMX_INTERRUPTIBILITY_MOV_SS | VMX_INTERRUPTIBILITY_NMI))) {
-        return;
+    if (type == VMX_INTR_TYPE_NMI) {
+        vmcs_write(VMCS_GUEST_INTERRUPTIBILITY,
+                   vmcs_read(VMCS_GUEST_INTERRUPTIBILITY) & ~(uint64_t)VMX_INTERRUPTIBILITY_NMI);
+    } else if (type == VMX_INTR_TYPE_SW_INTERRUPT || type == VMX_INTR_TYPE_PRIV_SW_EXCEPTION
+               || type == VMX_INTR_TYPE_SW_EXCEPTION) {
+        vmcs_write(VMCS_ENTRY_INSTR_LENGTH, vmcs_read(VMCS_EXIT_INSTR_LENGTH));
     }
-    __atomic_store_n(&cpu->nmi_pending, false, __ATOMIC_RELAXED);
-    vmcs_write(VMCS_ENTRY_INTR_INFO,
-               VECTOR_NMI | (VMX_INTR_TYPE_NMI << VMX_INTR_INFO_TYPE_SHIFT) | VMX_INTR_INFO_VALID);
+    vmcs_write(VMCS_ENTRY_INTR_INFO, info & ~(uint64_t)VMX_INTR_INFO_RESERVED_MASK);
 }
 
-// Reports whether the INIT from send_init_probe() was held until VM entry. The
-// dispatch after this handles the exit itself.
-static void report_init_probe(uint32_t reason) {
+// After in_guest goes up, other processors send an IPI, which makes the guest exit
+// right after the entry. Whatever they stored before is seen here.
+static void prepare_entry(guest_regs_t *regs) {
     percpu_t *cpu = this_cpu();
-    bool held = reason == VMX_EXIT_INIT && vmcs_read(VMCS_GUEST_RIP) == cpu->probe_rip;
-    cpu->probe_rip = 0;
-    console_lock();
-    if (held) {
-        put_this_cpu();
-        puts("an INIT sent in VMX root operation was held until VM entry.\n");
-    } else {
-        puts("[vmx] WARNING: ");
-        put_this_cpu();
-        puts("an INIT sent in VMX root operation was not held. Starting processors may fail.\n");
-        kv("[vmx] first exit reason", reason);
+    for (;;) {
+        vcpu_t *vcpu = cpu->current;
+        if (events_pending(&vcpu->events)) {
+            take_events(vcpu, regs);
+        }
+        if (vcpu->parked) {
+            // Under KVM, an interrupt that exits from HLT leaves the guest active.
+            vmcs_write(VMCS_GUEST_ACTIVITY, VMX_ACTIVITY_HLT);
+        }
+        trap_flush_if_stale(vcpu);
+        interrupt_prepare_entry(vcpu);
+        __atomic_store_n(&cpu->in_guest, true, __ATOMIC_SEQ_CST);
+        if (!interrupt_waiting(vcpu) && !trap_is_stale(vcpu)) {
+            return;
+        }
+        __atomic_store_n(&cpu->in_guest, false, __ATOMIC_SEQ_CST);
     }
-    console_unlock();
 }
 
 void vmx_exit_handler(guest_regs_t *regs) {
+    percpu_t *cpu = this_cpu();
+    __atomic_store_n(&cpu->in_guest, false, __ATOMIC_SEQ_CST);
+
     uint32_t reason = (uint32_t)vmcs_read(VMCS_EXIT_REASON);
+    uint32_t basic = reason & VMX_EXIT_REASON_BASIC_MASK;
+    exit_handler_fn *handler = basic < VMX_EXIT_REASON_COUNT ? exit_handlers[basic] : nullptr;
     if (reason & VMX_EXIT_REASON_ENTRY_FAIL) {
         console_lock();
         puts("[vmx] ERROR: ");
@@ -696,28 +607,23 @@ void vmx_exit_handler(guest_regs_t *regs) {
         vmm_report_entry_failure();
         report_guest();
         panic("[vmx] VM entry failed");
-    }
-
-    uint32_t basic = reason & VMX_EXIT_REASON_BASIC_MASK;
-    if (this_cpu()->probe_rip) {
-        report_init_probe(basic);
-    }
-    exit_handler_fn *handler = basic < VMX_EXIT_REASON_COUNT ? exit_handlers[basic] : nullptr;
-    if (!handler) {
+    } else if (!handler) {
         fatal_exit("VM exit the VMM does not handle", reason);
+    } else {
+        reinject_event();
+        handler(regs);
     }
-    handler(regs);
-    inject_pending_nmi(this_cpu());
+    prepare_entry(regs);
 }
 
 void vmx_resume_failed(bool fail_invalid, bool fail_valid) {
     console_lock();
     puts("[vmx] ERROR: ");
     put_this_cpu();
-    puts("VMRESUME failed.\n");
+    puts("VM entry failed.\n");
     if (kstatus_failed(vmx_check("VMRESUME", fail_invalid, fail_valid)) && fail_valid) {
         vmm_report_entry_failure();
     }
     report_guest();
-    panic("[vmx] VMRESUME failed");
+    panic("[vmx] VM entry failed");
 }

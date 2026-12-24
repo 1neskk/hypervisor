@@ -17,6 +17,10 @@
 #define CR0_CD (1ull << 30)
 #define CR0_PG (1ull << 31) // paging
 
+// VM entry and exit leave these alone. SDM Vol. 3C, "Loading Guest Control Registers,
+// Debug Registers, and MSRs" and "Loading Host Control Registers, Debug Registers, MSRs"
+#define CR0_CACHE_BITS (CR0_CD | CR0_NW)
+
 // After power-up, reset or INIT: real mode, no paging.
 // SDM Vol. 3A, "Processor State After Reset" (Table 10-1)
 #define CR0_RESET_VALUE (CR0_CD | CR0_NW | CR0_ET)
@@ -24,9 +28,14 @@
 // SDM Vol. 3A, "System Flags and Fields in the EFLAGS Register"
 #define RFLAGS_CF          (1ull << 0)
 #define RFLAGS_RESERVED_1  (1ull << 1)  // always 1
+#define RFLAGS_PF          (1ull << 2)
+#define RFLAGS_AF          (1ull << 4)
 #define RFLAGS_ZF          (1ull << 6)
+#define RFLAGS_SF          (1ull << 7)
 #define RFLAGS_TF          (1ull << 8)
 #define RFLAGS_IF          (1ull << 9)
+#define RFLAGS_DF          (1ull << 10)
+#define RFLAGS_OF          (1ull << 11)
 #define RFLAGS_VM          (1ull << 17)
 #define RFLAGS_RESERVED_MASK 0xFFFFFFFFFFC08028ull // bits 63:22, 15, 5 and 3 must be 0
 
@@ -68,6 +77,15 @@ static inline void write_cr0(uint64_t value) {
     __asm__ volatile("mov %0, %%cr0" : : "r"(value) : "memory", "cc");
 }
 
+// Loads CD and NW from a guest's CR0, which VM entry doesn't.
+static inline void load_cr0_cache_bits(uint64_t guest_cr0) {
+    uint64_t cr0 = read_cr0();
+    uint64_t wanted = (cr0 & ~CR0_CACHE_BITS) | (guest_cr0 & CR0_CACHE_BITS);
+    if (wanted != cr0) {
+        write_cr0(wanted);
+    }
+}
+
 static inline uint64_t read_cr4(void) {
     uint64_t value;
     __asm__ volatile("mov %%cr4, %0" : "=r"(value));
@@ -81,6 +99,31 @@ static inline void write_cr4(uint64_t value) {
 static inline void write_cr2(uint64_t value) {
     __asm__ volatile("mov %0, %%cr2" : : "r"(value) : "memory", "cc");
 }
+
+static inline uint64_t read_cr2(void) {
+    uint64_t value;
+    __asm__ volatile("mov %%cr2, %0" : "=r"(value));
+    return value;
+}
+
+// SDM Vol. 3A, "Debug Registers"
+#define DR6_RESET_VALUE 0xFFFF0FF0ull
+
+#define DEBUG_REGISTER(n)                                                       \
+    static inline uint64_t read_dr##n(void) {                                   \
+        uint64_t value;                                                         \
+        __asm__ volatile("mov %%dr" #n ", %0" : "=r"(value));                   \
+        return value;                                                           \
+    }                                                                           \
+    static inline void write_dr##n(uint64_t value) {                            \
+        __asm__ volatile("mov %0, %%dr" #n : : "r"(value) : "memory", "cc");     \
+    }
+DEBUG_REGISTER(0)
+DEBUG_REGISTER(1)
+DEBUG_REGISTER(2)
+DEBUG_REGISTER(3)
+DEBUG_REGISTER(6)
+#undef DEBUG_REGISTER
 
 static inline uint64_t read_dr7(void) {
     uint64_t value;

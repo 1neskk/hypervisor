@@ -4,18 +4,15 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include "boot_info.h"
+#include "guest/vcpu.h"
 #include "mm/holes.h"
 #include "status.h"
 #include "vmx/caps.h"
 
-// Tags guest 0's TLB entries on every CPU. The VMM's own use VPID 0.
-// SDM Vol. 3C, "Virtual-Processor Identifier (VPID)"
-#define VMM_GUEST0_VPID 1u
-
-// Runs once, on the boot CPU. Checks and reports its VMX capabilities, then
-// prepares what every VMCS shares: guest 0's EPT, which leaves out the holes, the
-// MSR bitmap and the controls.
-kstatus_t vmm_init(const phys_holes_t *holes);
+// Runs once, on the boot CPU, after clock_init(). Checks and reports its VMX
+// capabilities, then prepares what every VMCS shares and guest 0's EPT, which
+// leaves out the holes. apic_access_phys names a page that is one of them.
+kstatus_t vmm_init(const phys_holes_t *holes, uint64_t apic_access_phys);
 
 // Enters VMX root operation. Runs once on every CPU, after vmm_init() and after
 // the CPU loaded its per-CPU area.
@@ -26,6 +23,21 @@ kstatus_t vmm_cpu_on(void);
 // only on failure, with the lock held.
 kstatus_t vmm_cpu_launch(const boot_caller_state_t *caller);
 
+guest_t *vmm_guest0(void);
+
+// Gives the vCPU a VMCS, makes both current on this CPU, and writes everything but
+// the guest's register state.
+kstatus_t vmm_vcpu_prepare(vcpu_t *vcpu);
+
+// An empty EPT with the largest pages the CPU takes.
+kstatus_t vmm_new_ept(pagetable_t *ept);
+
+// Maps the APIC-access page where the guest expects its local APIC.
+kstatus_t vmm_map_apic(guest_t *guest);
+
+// Whether each VMCS holds its guest's supervisor shadow-stack state.
+bool vmm_loads_cet(void);
+
 // For CR0 writes and INITs the VMM emulates, where the CPU would flush the TLB.
 // Without VPID, every VM entry does it anyway.
 void vmm_flush_guest_tlb(void);
@@ -33,19 +45,6 @@ void vmm_flush_guest_tlb(void);
 // Sets the boot CPU's VMX-preemption timer again after it ran out, for its next
 // look for blocked DMA.
 void vmm_restart_fault_poll(void);
-
-// Where the VMM reads a page of guest 0's memory, or nullptr if the guest can't
-// reach it or the HHDM doesn't cover it. As a pt_virt_fn it lets the VMM walk the
-// guest's own page tables.
-void *vmm_guest_page(uint64_t page_phys);
-
-// Whether guest_phys is in the xAPIC page, which guest 0's EPT leaves out so that
-// exit.c sees the guest's INITs and SIPIs.
-bool vmm_traps_xapic(uint64_t guest_phys);
-
-// Gives guest 0 the xAPIC page for good. True on the one CPU that does it. Others
-// return at once, and their guests exit again until the page is there.
-bool vmm_untrap_xapic(void);
 
 // The boot CPU's, which every CPU's VMCS is built from.
 const vmx_caps_t *vmm_caps(void);

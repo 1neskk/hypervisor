@@ -7,12 +7,20 @@
 // SDM Vol. 3A, "Local APIC Status and Location" and "Detecting and Enabling
 // x2APIC Mode"
 #define IA32_APIC_BASE           0x01Bu
+#define IA32_APIC_BASE_BSP       (1ull << 8)  // the bootstrap processor
 #define IA32_APIC_BASE_EXTD      (1ull << 10) // x2APIC mode
+#define IA32_APIC_BASE_ENABLE    (1ull << 11)
 #define IA32_APIC_BASE_ADDR_MASK 0x000FFFFFFFFFF000ull // the xAPIC's register page
 
-// Its fields are in arch/apic.h.
+// One MSR per register of arch/apic.h.
 // SDM Vol. 3A, "x2APIC Register Address Space"
-#define IA32_X2APIC_ICR 0x830u
+#define IA32_X2APIC_FIRST 0x800u
+#define IA32_X2APIC_LAST  0x8FFu
+
+// SDM Vol. 3B, "Time-Stamp Counter", and Vol. 3A, "TSC-Deadline Mode"
+#define IA32_TSC          0x010u
+#define IA32_TSC_ADJUST   0x03Bu // what software added to the TSC since reset
+#define IA32_TSC_DEADLINE 0x6E0u
 
 // SDM Vol. 4, "Architectural MSRs"
 #define IA32_S_CET                    0x6A2u // supervisor-mode control-flow enforcement
